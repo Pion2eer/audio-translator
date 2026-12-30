@@ -1,0 +1,12 @@
+.captions { text-align: var(--align); overflow: hidden; }
+.captions p { margin: 0; line-height: 1.28; overflow-wrap: break-word; paint-order: stroke fill; unicode-bidi: plaintext; }
+.captions p.o { font-family: var(--o-font); font-size: var(--o-size); font-weight: var(--o-weight); color: var(--o-color); -webkit-text-stroke: var(--o-stroke); text-shadow: var(--o-shadow); }
+.captions p.t { font-family: var(--t-font); font-size: var(--t-size); font-weight: var(--t-weight); color: var(--t-color); -webkit-text-stroke: var(--t-stroke); text-shadow: var(--t-shadow); }
+.captions .phrase.pair { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; align-items: baseline; }
+.captions .phrase.pair > .o { grid-column: 1; } .captions .phrase.pair > .t { grid-column: 2; grid-row: 1; }
+.pane { overflow: hidden; } .pane p { transition: min-height .6s cubic-bezier(.3, 0, .2, 1); } .pane > .roll { transition: transform .6s cubic-bezier(.3, 0, .2, 1); }
+.pane.moved { mask-image: linear-gradient(transparent, #000 14px); }
+.pane + .pane { margin-top: 5px; }
+#captions { transition: opacity .7s ease-in-out; } #captions.gone { opacity: 0; }
+.fresh { animation: fresh .35s ease-out; } @keyframes fresh { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pane > .roll, .pane p { transition: none; } .fresh { animation: none; } }

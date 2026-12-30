@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["core", "desktop/src-tauri", "android/native"]
+default-members = ["core", "desktop/src-tauri"]
+exclude = ["engines"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# The engines are number crunching: keep them optimised in debug builds too.
+[profile.dev.package.tinyasr]
+opt-level = 3
+[profile.dev.package.tinytranslate]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3

@@ -1,0 +1,28 @@
+[package]
+name = "audio-translator"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.94"
+license = "Apache-2.0"
+description = "Live speech translation in subtitles, on this computer only"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+translator-core = { path = "../../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.29"
+windows = { version = "0.62", features = ["Media_SpeechSynthesis", "Media_Core", "Media_Playback", "Storage_Streams", "Foundation", "Foundation_Collections", "Networking_Connectivity", "Win32_Globalization", "Win32_System_Com", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints"] }
