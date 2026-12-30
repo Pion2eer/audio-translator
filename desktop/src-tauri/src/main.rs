@@ -86,11 +86,17 @@ fn call(h: AppHandle, method: String, args: Option<Value>) -> Res {
         "mute" => c.capture.mute(&c.app.settings().audio.output_device, on("on"))?,
         "overlay_center" => shell::overlay_center(&h),
         "show_main" => shell::show_main(&h),
-        "check_update" => return shell::check_update(&h, true).map(|v| json!(v)),
-        "install_update" => shell::install_update(&h)?,
+        "check_update" => return apart(&h, |h| shell::check_update(h, true)).map(|v| json!(v)),
+        "install_update" => apart(&h, shell::install_update)?,
         m => return c.app.call(m, &a).unwrap_or_else(|| Err(format!("unknown method {m}"))),
     }
     Ok(Value::Null)
+}
+
+/// The updater waits for its own async work, which isn't possible on the async threads that run `call`.
+fn apart<T: Send + 'static>(h: &AppHandle, f: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let h = h.clone();
+    std::thread::spawn(move || f(&h)).join().unwrap_or_else(|_| Err("crash".into()))
 }
 
 fn core_text(app: &App, method: &str, a: &Value) -> String {

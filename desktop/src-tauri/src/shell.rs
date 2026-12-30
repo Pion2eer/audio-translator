@@ -344,7 +344,7 @@ pub fn install_update(h: &AppHandle) -> Result<(), String> {
     let Some(u) = tauri::async_runtime::block_on(u.check()).map_err(|e| e.to_string())? else { return Ok(()) };
     log::info!("updating to {}", u.version);
     let (h2, mut got, mut shown) = (h.clone(), 0u64, 0u64);
-    let r = tauri::async_runtime::block_on(u.download_and_install(
+    let r = tauri::async_runtime::block_on(u.download(
         move |n, total| {
             got += n as u64;
             let pct = total.map_or(0, |t| got * 100 / t.max(1));
@@ -355,9 +355,17 @@ pub fn install_update(h: &AppHandle) -> Result<(), String> {
         },
         || {},
     ));
+    let r = r.and_then(|file| {
+        log::info!("downloaded {} bytes, the signature is right", file.len());
+        // a run with its own data folder must not change the installed app
+        if std::env::args().any(|a| a == "--data") { Ok(()) } else { u.install(file) }
+    });
     r.map_err(|e| {
         log::error!("update: {e}");
         e.to_string()
     })?;
+    if std::env::args().any(|a| a == "--data") {
+        return Ok(());
+    }
     h.restart()
 }

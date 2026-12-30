@@ -62,7 +62,7 @@ impl Out {
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
         // libraries: only what went wrong
-        m.level() <= log::max_level() && (m.target().starts_with("translator") || m.level() <= log::Level::Warn)
+        m.level() <= log::max_level() && (m.target().contains("translator") || m.level() <= log::Level::Warn)
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
