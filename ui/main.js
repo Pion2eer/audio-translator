@@ -146,7 +146,8 @@ function livePage() {
     h('div.rows', null,
       row(T('Когда показывать перевод', 'When to show the translation'), T('Быстрый режим дописывает перевод по ходу речи, точный ждёт конца фразы', 'Fast mode writes along as people speak, accurate mode waits for the end of the phrase'), seg('fast', [['true', T('Быстро', 'Fast')], ['false', T('Точно', 'Accurate')]])),
       showRow(), layoutRow(),
-      toggle('two_way', T('Двусторонний перевод', 'Two-way conversation'), T('Речь на каждом из двух языков переводится на другой. Выберите язык речи, а не автоматическое определение', 'Speech in either language is translated into the other. Choose a spoken language rather than automatic detection')),
+      toggle('two_way', T('Двусторонний перевод', 'Two-way conversation'), T('Речь на каждом из двух языков переводится на другой, у собеседников разный цвет. Нужно выбрать язык речи, с автоматическим определением не работает', 'Speech in either language is translated into the other, each side in its own colour. Needs a chosen spoken language, not automatic detection')),
+      toggle('hide_target', T('Не показывать речь на языке перевода', 'Hide speech already in the target language'), T('Такие фразы сохраняются только в истории. В двустороннем переводе видны обе стороны', 'Such phrases go to the history only. A two-way conversation shows both sides')),
       toggle('speak', T('Озвучивать перевод', 'Read translations aloud'), S.voices.includes(s.target_lang.split('-')[0]) ? T('Голосом, установленным в системе', 'With a voice installed in the system') : android ? T('Для этого языка нет голоса, работающего без интернета. Его можно добавить в настройках Android, раздел «Синтез речи»', 'No offline voice for this language. Add one in Android settings, Text-to-speech') : T('Для этого языка в Windows нет голоса. Его можно добавить в Параметрах Windows, раздел «Время и язык»', 'Windows has no voice for this language. Add one in Windows Settings, Time & language')),
       toggle('overlay.visible', T('Показывать окно субтитров', 'Show the subtitle window'))),
   ];
@@ -186,6 +187,8 @@ function refreshLive() {
   }
   if (S.muted && !mic) notes.push(h('div.note', null, h('span', null, T('Звук компьютера выключен, субтитры продолжают идти. В самом видео звук должен быть включён.', 'The computer\'s sound is off, the subtitles go on. Keep the sound on in the video itself.'))));
   else if (silent && src.capturing && !mic) notes.push(h('div.note', null, h('span', null, android ? T('Звука нет. Если он выключен в самом видео, включите его.', 'Nothing is playing. If the video itself is muted, turn its sound on.') : T('Звука нет. Если он выключен в самом видео, включите его там, а здесь нажмите «Выключить звук»: субтитры пойдут в тишине.', 'Nothing is playing. If the video itself is muted, turn its sound on there and press Sound off here: the subtitles will go on in silence.'))));
+  if (S.settings.two_way && S.settings.source_lang === 'auto') notes.push(h('div.note.warn', null, h('span', null, T('Двусторонний перевод включён, но не работает с автоматическим определением. Выберите в поле «Говорят на» язык собеседника.', 'Two-way conversation is on but does not work with automatic detection. Choose the other person\'s language under Spoken.'))));
+  if (run && !S.settings.overlay.visible) notes.push(h('div.note', null, h('span', null, T('Окно субтитров скрыто.', 'The subtitle window is hidden.')), btn(T('Показать субтитры', 'Show subtitles'), () => put('overlay.visible', true))));
   if (src.fallback) notes.push(h('div.note.warn', null, h('span', null, T('Захватить звук не удалось, поэтому слушаю через микрофон. В наушниках это не сработает: микрофон должен слышать динамики.', 'The sound can\'t be captured, so the microphone listens instead. This won\'t work with headphones: the microphone has to hear the speakers.'))));
   $('notes').replaceChildren(...notes);
   drawScript();
@@ -198,7 +201,7 @@ function downloadNote(d) {
 function phrase(c, side, show = 'both') {
   const lines = linesOf(c, show);
   const [o, t] = lines.length > 1 ? [lines[0][0], lines[1][0]] : show === 'both' && lines[0] && !lines[0][1] ? [lines[0][0], ''] : [null, lines[0]?.[0] ?? ''];
-  return h('article' + (c.done === false ? '.open' : '') + (show === 'both' && o && S.settings.overlay.layout === 'columns' ? '.cols' : ''), null, h('p.t', { dir: 'auto' }, t), o && h('p.o', { dir: 'auto' }, o), side);
+  return h('article' + (c.done === false ? '.open' : '') + (show === 'both' && o && S.settings.overlay.layout === 'columns' ? '.cols' : '') + (c.other ? '.other' : ''), null, h('p.t', { dir: 'auto' }, t), o && h('p.o', { dir: 'auto' }, o), side);
 }
 let follow = true;
 function drawScript() {
@@ -262,6 +265,7 @@ function subsPage() {
     h('div.rows', null,
       toggle('overlay.visible', T('Показывать окно', 'Show the window')),
       showRow(), layoutRow(),
+      row(T('Цвет второго собеседника', 'Colour of the other speaker'), T('Для двустороннего перевода: тот, кто говорит на языке перевода', 'Two-way conversation: the one who speaks the target language'), colour('overlay.other_color', T('Цвет второго собеседника', 'Colour of the other speaker'))),
       row(T('Цвет фона', 'Background'), null, colour('overlay.background', T('Цвет фона', 'Background'))),
       range('overlay.background_opacity', T('Непрозрачность фона', 'Background opacity'), 0, 100, '%'),
       range('overlay.radius', T('Скругление углов', 'Corner radius'), 0, 40),
@@ -467,6 +471,7 @@ onCore(e => {
     case 'muted': S.muted = e.on; return refreshLive();
     case 'level': { if (e.rms > 1e-6) lastSound = Date.now(); const l = document.getElementById('level'); if (l) l.style.width = `${Math.min(100, Math.max(0, 100 + 28 * Math.log10(e.rms + 1e-5)))}%`; return; }
     case 'caption': {
+      if (e.hidden) return;
       const old = script.get(e.id);
       e.o = old?.o ?? new Steady(); e.t = old?.t ?? new Steady();
       e.o.feed(e.text, e.text_final);

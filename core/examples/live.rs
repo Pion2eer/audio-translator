@@ -28,7 +28,7 @@ fn main() {
             }
             if c.done {
                 d2.lock().unwrap().push(c.delay);
-                println!("{:6.2} #{} {}->{} [{:.1}-{:.1}] {}\n          => {}   ({} ms)", t0.elapsed().as_secs_f32(), c.id, c.src, c.tgt, c.start as f32 / 1e3, c.end as f32 / 1e3, c.text, c.translation, c.delay);
+                println!("{:6.2} #{}{} {}->{} [{:.1}-{:.1}] {}\n          => {}   ({} ms)", t0.elapsed().as_secs_f32(), c.id, if c.hidden { " (hidden)" } else if c.other { " (other)" } else { "" }, c.src, c.tgt, c.start as f32 / 1e3, c.end as f32 / 1e3, c.text, c.translation, c.delay);
             } else if verbose {
                 println!("{:6.2} #{} .. {} | {}", t0.elapsed().as_secs_f32(), c.id, c.text, c.translation);
             }

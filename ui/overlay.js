@@ -8,7 +8,7 @@ const phrases = new Map();
 /** One rolling text for each part of the window; see `layout`. */
 let panes = [], shape = '';
 let lastWord = 0;
-let muted = false, emptySent = null, editing = false;
+let muted = false, leaving = false, emptySent = null, editing = false;
 
 function apply(settings) {
   s = settings;
@@ -66,6 +66,7 @@ function draw(p) {
     if (!row) {
       row = document.createElement('div');
       row.className = 'phrase' + (s.show === 'both' && pane.kinds.length > 1 ? ' pair' : '');
+      row.classList.toggle('other', !!p.c.other);
       pane.rows.set(p.c.id, row);
       pane.roll.append(row);
     }
@@ -91,7 +92,7 @@ function fit() {
     pane.roll.style.transform = `translateY(${-pane.shift}px)`;
     pane.el.classList.toggle('moved', pane.shift > 0);
   }
-  const empty = !shown && !editing;
+  const empty = !shown && !editing && !leaving;
   box.classList.toggle('empty', empty);
   if (empty !== emptySent) { emptySent = empty; call('overlay_empty', { on: empty }); }
   hint.hidden = shown;
@@ -137,6 +138,7 @@ function clear() {
 }
 
 function caption(c) {
+  if (leaving) return;
   if (fading) stay();
   let p = phrases.get(c.id);
   if (!p) phrases.set(c.id, p = { o: new Steady(), t: new Steady() });
@@ -155,7 +157,9 @@ function status() {
   m.title = m.ariaLabel = muted ? T('Включить звук', 'Turn the sound on') : T('Выключить звук, субтитры останутся', 'Turn the sound off, keep the subtitles');
   const problem = source.problem && state !== 'stopped';
   dot.className = state === 'stopped' ? '' : paused ? 'paused' : problem ? 'problem' : 'on';
-  hint.textContent = editing ? T('Здесь будут субтитры. Окно можно передвинуть и растянуть', 'Subtitles will appear here. Move or resize the window')
+  const key = s?.hotkeys?.overlay;
+  hint.textContent = leaving ? android ? T('Субтитры скрыты. Вернуть их можно в приложении', 'Subtitles are hidden. Show them again in the app') : T(`Субтитры скрыты. Вернуть: ${key ? key + ' или ' : ''}значок у часов`, `Subtitles are hidden. To get them back: ${key ? key + ' or ' : ''}the icon by the clock`)
+    : editing ? T('Здесь будут субтитры. Окно можно передвинуть и растянуть', 'Subtitles will appear here. Move or resize the window')
     : state === 'stopped' ? T('Перевод выключен', 'Translation is off')
     : paused ? T('Пауза', 'Paused')
     : problem ? T('Нет звука: откройте настройки', 'No sound: open the settings')
@@ -173,7 +177,7 @@ setInterval(() => {
 onCore(e => {
   switch (e.type) {
     case 'settings': return apply(e.settings);
-    case 'caption': return caption(e);
+    case 'caption': return e.hidden ? undefined : caption(e);
     case 'drop': for (const x of panes) { x.rows.get(e.id)?.remove(); x.rows.delete(e.id); } phrases.delete(e.id); return panes.some(x => x.rows.size) ? fit() : clear();
     case 'muted': muted = e.on; return status();
     case 'edit': editing = e.on; status(); return fit();
@@ -205,7 +209,13 @@ $('bar').addEventListener('click', e => {
   if (a === 'swap') call('swap');
   if (a === 'source') call('patch', { audio: { source: s.audio.source === 'mic' ? 'system' : 'mic' } });
   if (a === 'lock') call('patch', { overlay: { locked: true, click_through: true } });
-  if (a === 'hide') call('patch', { overlay: { visible: false } });
+  if (a === 'hide' && !leaving) {
+    // says how to get the window back before it goes
+    leaving = true;
+    clear();
+    setTimeout(() => { leaving = false; status(); fit(); call('patch', { overlay: { visible: false } }); }, 4500);
+    status(); fit();
+  }
 });
 addEventListener('resize', () => s && layout());
 addEventListener('contextmenu', e => e.preventDefault());

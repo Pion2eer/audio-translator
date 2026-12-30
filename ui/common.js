@@ -31,6 +31,7 @@ const rgba = (hex, pct) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 
 export function applyLook(el, o) {
   const s = el.style;
   s.setProperty('--bg', rgba(o.background, o.background_opacity));
+  s.setProperty('--other-color', rgba(o.other_color, o.translation.opacity));
   s.setProperty('--radius', `${o.radius}px`);
   s.setProperty('--align', o.align);
   for (const [k, t] of [['o', o.original], ['t', o.translation]]) {

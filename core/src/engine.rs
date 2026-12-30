@@ -19,6 +19,11 @@ const PREROLL: usize = SR * 6 / 10;
 /// Speech needed before the language is judged, and before the judgement is final.
 const LID_FIRST: usize = SR * 3 / 2;
 const LID_SURE: usize = SR * 3;
+/// In a dialogue the other person often answers at once: after a pause this long the language is judged anew,
+/// between the languages of the dialogue only, which takes less speech.
+const TURN_PAUSE: usize = SR * 3 / 10;
+const TURN_FIRST: usize = SR;
+const TURN_SURE: usize = SR * 2;
 /// Speech between checks that the language is still the same.
 const LID_AGAIN: usize = SR * 4;
 const MAX_BACKLOG: usize = SR * 12;
@@ -64,6 +69,10 @@ pub struct Caption {
     pub text_final: bool,
     /// Neither will the translation: the phrase is complete.
     pub done: bool,
+    /// Already in the language of the translation: for the history, not for the screen.
+    pub hidden: bool,
+    /// Two-way conversation: said by the one who speaks the target language.
+    pub other: bool,
     /// From the start of the run, ms.
     pub start: u64,
     pub end: u64,
@@ -169,7 +178,7 @@ impl Engine {
 
     pub fn configure(&self, s: Settings) {
         let old = std::mem::replace(&mut *lock(&self.sh.settings), Arc::new(s.clone()));
-        let hears = |s: &Settings| (s.source_lang.clone(), s.target_lang.clone(), s.auto_langs.clone(), s.two_way, s.performance.clone(), s.dictionary.clone(), s.show == "recognize", s.sensitivity, s.audio.clone());
+        let hears = |s: &Settings| (s.source_lang.clone(), s.target_lang.clone(), s.auto_langs.clone(), s.two_way, s.hide_target, s.performance.clone(), s.dictionary.clone(), s.show == "recognize", s.sensitivity, s.audio.clone());
         if hears(&old) != hears(&s) {
             self.reset();
         }
@@ -221,8 +230,8 @@ enum End {
     Silence,
     Reset,
     Quit,
-    /// It is another language: start again in it with this sound.
-    Switch(String, Vec<f32>),
+    /// It is another language: start again in it with this sound. `true`: no need to check the language again.
+    Switch(String, Vec<f32>, bool),
 }
 
 struct Heard {
@@ -242,6 +251,8 @@ struct Listener {
     /// Recognizers in memory, the last used first.
     asr: Vec<(String, Arc<Models>)>,
     last_lang: Option<String>,
+    /// The language spoken before the current one.
+    other_lang: Option<String>,
     next_id: u64,
     /// Samples since the start of the run.
     clock: u64,
@@ -253,7 +264,7 @@ struct Listener {
 
 impl Listener {
     fn new(sh: Arc<Shared>, rx: Receiver<Msg>) -> Listener {
-        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), level: (0.0, 0), state: State::Stopped, needed: None }
+        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, other_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), level: (0.0, 0), state: State::Stopped, needed: None }
     }
 
     fn emit(&self, e: Event) {
@@ -346,6 +357,7 @@ impl Listener {
                 Err(Some(_)) => {
                     before.clear();
                     self.last_lang = None;
+                    self.other_lang = None;
                     self.needed = None;
                     lock(&self.sh.jobs).reset = true;
                     continue;
@@ -371,6 +383,7 @@ impl Listener {
                 Ok(End::Quit) => return,
                 Ok(End::Reset) => {
                     self.last_lang = None;
+                    self.other_lang = None;
                     lock(&self.sh.jobs).reset = true;
                 }
                 Ok(_) => {}
@@ -404,6 +417,15 @@ impl Listener {
             }
         }
         if s.source_lang != AUTO {
+            let own = base(&s.target_lang);
+            // to tell the target language from the spoken one; without its models everything counts as spoken
+            if hides(s) && own != base(&s.source_lang) && c.lang(&own).is_some_and(|l| l.asr.is_some()) {
+                let mut files = c.speech_files(&own);
+                files.push(LID.into());
+                if self.sh.store.missing(&files).is_empty() {
+                    return vec![s.source_lang.clone(), own];
+                }
+            }
             return vec![s.source_lang.clone()];
         }
         if !s.auto_langs.is_empty() {
@@ -448,7 +470,8 @@ impl Listener {
         let s = self.cfg();
         let cands = self.candidates(&s);
         let choose = cands.len() > 1;
-        let mut lang = if choose { self.last_lang.clone().filter(|l| cands.contains(l)) } else { cands.first().cloned() };
+        // a chosen language is assumed until the speech proves to be the other one
+        let mut lang = if choose && (s.source_lang == AUTO || s.two_way) { self.last_lang.clone().filter(|l| cands.contains(l)) } else { cands.first().cloned() };
         if lang.is_none() {
             let mut voiced = SR / 10;
             while voiced < LID_FIRST && self.quiet < SR * 7 / 10 {
@@ -465,6 +488,7 @@ impl Listener {
             self.emit(Event::Language { code: l.clone(), sure: p });
             lang = Some(l);
         }
+        let mut sure = false;
         loop {
             let l = lang.clone().expect("language");
             if !self.installed(&s, &l) {
@@ -477,14 +501,17 @@ impl Listener {
                 }
                 return Ok(End::Silence);
             }
-            self.last_lang = Some(l.clone());
+            if let Some(p) = self.last_lang.replace(l.clone()).filter(|p| *p != l) {
+                self.other_lang = Some(p);
+            }
             let models = self.recognizer(&l)?;
-            match self.session(&models, &s, &l, std::mem::take(&mut sound), &cands)? {
-                End::Switch(to, rest) => {
+            match self.session(&models, &s, &l, std::mem::take(&mut sound), &cands, sure)? {
+                End::Switch(to, rest, known) => {
                     log::info!("language changed: {l} -> {to}");
                     self.emit(Event::Language { code: to.clone(), sure: 1.0 });
                     lang = Some(to);
                     sound = rest;
+                    sure = known;
                 }
                 e => return Ok(e),
             }
@@ -509,7 +536,7 @@ impl Listener {
     }
 
     /// One recognition session, in one language.
-    fn session(&mut self, models: &Models, s: &Settings, lang: &str, sound: Vec<f32>, cands: &[String]) -> Result<End, String> {
+    fn session(&mut self, models: &Models, s: &Settings, lang: &str, sound: Vec<f32>, cands: &[String], sure: bool) -> Result<End, String> {
         let eco = s.performance == "eco";
         let code = catalog::get().lang(lang).and_then(|l| l.asr_code.clone()).unwrap_or_else(|| lang.into());
         let opt = tinyasr::Options { beam: match s.performance.as_str() { "eco" => 1, "max" => 6, _ => 4 }, low_cpu: eco, ..Default::default() };
@@ -520,7 +547,22 @@ impl Listener {
         }
         let mut out = Phrases::new(self, lang, &target(s, lang), self.clock.saturating_sub(sound.len() as u64));
         let choose = cands.len() > 1;
-        let mut settled = !choose;
+        let mut settled = !choose || sure;
+        // the languages of this dialogue: this one, the target and the one spoken before
+        let mut pair = vec![lang.to_string()];
+        if choose {
+            let own = catalog::get().lang(&s.target_lang).map(|t| t.base.clone());
+            for l in own.into_iter().chain(self.other_lang.clone()) {
+                if cands.contains(&l) && !pair.contains(&l) {
+                    pair.push(l);
+                }
+            }
+        }
+        // a chosen language is left only for good reasons, the more so when the two sound alike; back to it, for any
+        let strict = if s.source_lang == AUTO || s.two_way || s.source_lang != lang { 0.0 } else if cands.last().is_some_and(|l| alike(lang, l)) { 0.2 } else { 0.05 };
+        let mut total = sound.len();
+        let mut paused = false;
+        let mut turn: Option<Turn> = None;
         let mut held: Vec<Asr> = vec![];
         let mut voiced = sound.len().saturating_sub(PREROLL / 2);
         // for checking the language: everything until it is settled, then the last seconds
@@ -528,15 +570,37 @@ impl Listener {
         let (mut since_check, mut doubts) = (0, 0);
         let mut pcm = sound;
         loop {
-            held.extend(asr.push(&pcm));
+            let mut news = asr.push(&pcm);
+            if let Some(t) = &mut turn {
+                // what was said before the pause goes on; what came after it waits for its language
+                out.take(self, s, t.split(news));
+                news = vec![];
+                let ended = self.quiet > SR / 2;
+                if t.voiced >= TURN_FIRST || ended {
+                    let last = ended || t.voiced >= TURN_SURE;
+                    match self.detect(&t.pcm, &pair)? {
+                        Some((l, p)) if l != lang && p > strict + if last { 0.5 } else { 0.6 } => {
+                            let rest = t.split(asr.finish());
+                            out.take(self, s, rest);
+                            out.finish(self, s);
+                            return Ok(End::Switch(l, std::mem::take(&mut t.pcm), true));
+                        }
+                        Some((l, _)) if l != lang && !last => {}
+                        None if !ended => {}
+                        _ => news = turn.take().map(Turn::release).unwrap_or_default(),
+                    }
+                }
+            }
+            held.extend(news);
             if choose {
                 let ended = self.quiet > SR / 2;
-                if !settled && (voiced >= LID_FIRST || ended) {
+                let first = if cands.len() == 2 { TURN_FIRST } else { LID_FIRST };
+                if !settled && (voiced >= first || ended) {
                     let other = self.detect(&recent, cands)?.filter(|(l, _)| l != lang);
                     match other {
-                        Some((l, p)) if p > 0.6 || ((ended || voiced >= LID_SURE) && p > 0.45) => {
+                        Some((l, p)) if p > 0.6 + strict || ((ended || voiced >= LID_SURE) && p > 0.45 + strict) => {
                             out.discard(self);
-                            return Ok(End::Switch(l, recent));
+                            return Ok(End::Switch(l, recent, false));
                         }
                         Some(_) if voiced < LID_SURE && !ended => {}
                         _ => settled = true,
@@ -552,7 +616,7 @@ impl Listener {
                                 held.extend(asr.finish());
                                 out.take(self, s, held);
                                 out.finish(self, s);
-                                return Ok(End::Switch(l, vec![]));
+                                return Ok(End::Switch(l, vec![], false));
                             }
                         }
                         _ => doubts = 0,
@@ -576,11 +640,22 @@ impl Listener {
                     since_check += h.voiced;
                     if choose {
                         recent.extend_from_slice(&h.pcm);
+                        total += h.pcm.len();
+                        if let Some(t) = &mut turn {
+                            t.pcm.extend_from_slice(&h.pcm);
+                            t.voiced += h.voiced;
+                        } else if h.voiced > 0 && std::mem::take(&mut paused) && settled && pair.len() > 1 {
+                            let from = recent.len().saturating_sub(h.pcm.len() + TURN_PAUSE);
+                            let pcm = recent[from..].to_vec();
+                            turn = Some(Turn { from: (total - pcm.len()) as f32 / SR as f32, pcm, voiced: h.voiced, words: vec![], partial: None });
+                        }
+                        paused |= self.quiet >= TURN_PAUSE;
                     }
                     pcm = h.pcm;
                 }
                 Err(None) => pcm = vec![],
                 Err(Some(e)) => {
+                    held.extend(turn.take().map(Turn::release).unwrap_or_default());
                     held.extend(asr.finish());
                     out.take(self, s, held);
                     out.finish(self, s);
@@ -589,6 +664,63 @@ impl Listener {
             }
         }
     }
+}
+
+/// Speech after a pause whose language isn't known yet.
+struct Turn {
+    /// When it began, in the session's seconds.
+    from: f32,
+    pcm: Vec<f32>,
+    voiced: usize,
+    words: Vec<Word>,
+    partial: Option<Asr>,
+}
+
+impl Turn {
+    /// Keeps the words of this turn and gives back the events with those before it.
+    fn split(&mut self, events: Vec<Asr>) -> Vec<Asr> {
+        let from = self.from;
+        let before = |w: &Word| w.start < from;
+        let mut out = vec![];
+        for e in events {
+            match e {
+                Asr::Commit(w) => {
+                    let (a, b): (Vec<Word>, Vec<Word>) = w.into_iter().partition(before);
+                    self.words.extend(b);
+                    self.partial = None;
+                    if !a.is_empty() {
+                        out.push(Asr::Commit(a));
+                    }
+                }
+                Asr::Partial { open, tail } => {
+                    let old = |w: &[Word]| w.iter().filter(|w| before(w)).cloned().collect::<Vec<_>>();
+                    out.push(Asr::Partial { open: old(&open), tail: old(&tail) });
+                    self.partial = Some(Asr::Partial { open, tail });
+                }
+                e => out.push(e),
+            }
+        }
+        out
+    }
+
+    /// The same language after all: everything that waited.
+    fn release(self) -> Vec<Asr> {
+        let words = (!self.words.is_empty()).then_some(Asr::Commit(self.words));
+        words.into_iter().chain(self.partial).collect()
+    }
+}
+
+/// Languages easily taken for each other by ear.
+fn alike(a: &str, b: &str) -> bool {
+    const GROUPS: [&[&str]; 8] = [&["ru", "uk", "be"], &["cs", "sk"], &["hr", "sr", "bs", "sl"], &["es", "pt", "gl", "ca", "it"], &["da", "no", "nb", "nn", "sv"], &["hi", "ur"], &["tr", "az"], &["id", "ms"]];
+    let base = |l: &str| l.split('-').next().unwrap_or_default().to_string();
+    let (a, b) = (base(a), base(b));
+    GROUPS.iter().any(|g| g.contains(&a.as_str()) && g.contains(&b.as_str()))
+}
+
+/// Speech in the target language is kept off the screen (in a two-way conversation it is translated instead).
+fn hides(s: &Settings) -> bool {
+    s.hide_target && s.show != "recognize" && !(s.two_way && s.source_lang != AUTO)
 }
 
 fn tinyasr_chunk() -> usize {
@@ -607,6 +739,8 @@ pub fn target(s: &Settings, lang: &str) -> String {
 struct Phrases {
     lang: String,
     tgt: String,
+    hidden: bool,
+    other: bool,
     /// Run time (samples) at which the session's own clock was 0.
     origin: u64,
     cur: Caption,
@@ -617,13 +751,15 @@ struct Phrases {
 
 impl Phrases {
     fn new(l: &mut Listener, lang: &str, tgt: &str, origin: u64) -> Phrases {
-        let mut p = Phrases { lang: lang.into(), tgt: tgt.into(), origin, cur: Caption::default(), fixed: String::new(), shown: false };
+        let (s, c) = (l.cfg(), catalog::get());
+        let own = c.lang(&s.target_lang).is_some_and(|t| t.base == lang);
+        let mut p = Phrases { lang: lang.into(), tgt: tgt.into(), hidden: own && hides(&s), other: own && s.two_way && s.source_lang != AUTO, origin, cur: Caption::default(), fixed: String::new(), shown: false };
         p.fresh(l);
         p
     }
 
     fn fresh(&mut self, l: &mut Listener) {
-        self.cur = Caption { id: l.next_id, src: self.lang.clone(), tgt: self.tgt.clone(), ..Caption::default() };
+        self.cur = Caption { id: l.next_id, src: self.lang.clone(), tgt: self.tgt.clone(), hidden: self.hidden, other: self.other, ..Caption::default() };
         l.next_id += 1;
         self.fixed.clear();
         self.shown = false;
@@ -822,6 +958,27 @@ mod tests {
         for (w, last, is) in [("done.", false, true), ("Dr.", false, false), ("Dr.", true, true), ("so...", true, false), ("What?\"", false, true), ("好。", false, true), ("word", true, false), ("он.", false, true)] {
             assert_eq!(ends_sentence(w, last), is, "{w} {last}");
         }
+    }
+
+    #[test]
+    fn a_turn_waits_for_its_language() {
+        let w = |t: &str, start: f32| Word { text: t.into(), start, end: start + 0.2, join: false };
+        let mut t = Turn { from: 2.0, pcm: vec![], voiced: 0, words: vec![], partial: None };
+        let out = t.split(vec![Asr::Commit(vec![w("a", 1.0), w("b", 2.1)]), Asr::Partial { open: vec![w("c", 2.4)], tail: vec![] }]);
+        assert_eq!(out, vec![Asr::Commit(vec![w("a", 1.0)]), Asr::Partial { open: vec![], tail: vec![] }]);
+        assert_eq!(t.release(), vec![Asr::Commit(vec![w("b", 2.1)]), Asr::Partial { open: vec![w("c", 2.4)], tail: vec![] }]);
+    }
+
+    #[test]
+    fn target_language_is_hidden_unless_the_conversation_is_two_way() {
+        let mut s = Settings { source_lang: AUTO.into(), target_lang: "ru".into(), two_way: true, ..Settings::default() };
+        assert!(hides(&s), "two-way needs a chosen language");
+        s.source_lang = "tr".into();
+        assert!(!hides(&s));
+        s.two_way = false;
+        assert!(hides(&s));
+        s.show = "recognize".into();
+        assert!(!hides(&s));
     }
 
     #[test]

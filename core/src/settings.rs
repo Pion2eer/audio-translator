@@ -25,6 +25,8 @@ pub struct Settings {
     pub auto_langs: Vec<String>,
     /// Conversation mode: speech in `target_lang` is translated back into `source_lang`.
     pub two_way: bool,
+    /// Speech already in the target language goes to the history only, not on the screen.
+    pub hide_target: bool,
     /// "recognize", "translate" or "both": what the subtitles show.
     pub show: String,
     /// Fast: translate while the speaker talks; otherwise after each phrase.
@@ -94,6 +96,8 @@ pub struct Overlay {
     pub width: u32,
     pub height: u32,
     pub background: String,
+    /// Two-way conversation: the text of the one who speaks the target language.
+    pub other_color: String,
     pub background_opacity: u32,
     pub radius: u32,
     /// The original above the translation ("stacked") or to its left ("columns").
@@ -134,6 +138,7 @@ impl Default for Settings {
             target_lang: "ru".into(),
             auto_langs: vec![],
             two_way: false,
+            hide_target: true,
             show: "both".into(),
             fast: true,
             context_phrases: 2,
@@ -175,6 +180,7 @@ impl Default for Overlay {
             width: 900,
             height: 190,
             background: "#101418".into(),
+            other_color: "#7FD6FF".into(),
             background_opacity: 72,
             radius: 14,
             layout: "stacked".into(),
@@ -238,6 +244,7 @@ impl Settings {
         one_of(&mut o.align, &["left", "center", "right"]);
         one_of(&mut o.layout, &["stacked", "columns"]);
         colour(&mut o.background, "#101418");
+        colour(&mut o.other_color, "#7FD6FF");
         for t in [&mut o.original, &mut o.translation] {
             t.size = t.size.clamp(8, 120);
             t.opacity = t.opacity.min(100);
