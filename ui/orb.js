@@ -1,15 +1,15 @@
-// The glowing sphere that shows what the app is doing: its shape follows the sound, its colour the state.
+// The glowing sphere that shows what the app is doing: its shape is the spectrum of the sound, its colour the state.
 import { T } from './common.js';
 
-/** Two colours (r, g, b), how strongly it shines and how lively it is when nothing sounds. */
+/** Two colours (r, g, b) and how strongly it shines. */
 const LOOKS = {
-  off: [[.52, .58, .62], [.26, .32, .36], .12, .15],
-  loading: [[.86, .93, 1], [.42, .55, .82], .4, .9],
-  listen: [[.25, .92, .82], [.12, .42, .95], .42, .35],
-  hear: [[.36, 1, .82], [.08, .5, 1], .7, .6],
-  translate: [[1, .5, .84], [.5, .26, 1], .85, .8],
-  paused: [[1, .76, .36], [.62, .38, .12], .22, .1],
-  problem: [[1, .42, .34], [.68, .06, .12], .6, .5],
+  off: [[.52, .58, .62], [.26, .32, .36], .12],
+  loading: [[.86, .93, 1], [.42, .55, .82], .4],
+  listen: [[.25, .92, .82], [.12, .42, .95], .42],
+  hear: [[.36, 1, .82], [.08, .5, 1], .7],
+  translate: [[1, .5, .84], [.5, .26, 1], .85],
+  paused: [[1, .76, .36], [.62, .38, .12], .22],
+  problem: [[1, .42, .34], [.68, .06, .12], .6],
 };
 export const moodName = m => ({
   off: T('Выключено', 'Off'), loading: T('Загружаются модели', 'Loading models'), listen: T('Слушаю, пока тихо', 'Listening, all quiet'),
@@ -18,12 +18,16 @@ export const moodName = m => ({
 
 const VERT = 'attribute vec2 p; varying vec2 u; void main() { u = p; gl_Position = vec4(p, 0., 1.); }';
 const FRAG = `precision highp float;
-varying vec2 u; uniform float t, amp, glow, px; uniform vec3 a, b;
-float wave(vec3 n) {
-  return .5 * sin(n.x * 3.1 + t * 1.3 + 1.6 * sin(n.y * 2.3 - t * .7)) + .32 * sin(n.y * 4.7 - t * 1.9 + 1.3 * sin(n.z * 3.1 + t))
-    + .2 * sin(n.z * 6.3 + t * 2.3 + n.x * 4.1);
+varying vec2 u; uniform float t, glow, px; uniform vec3 a, b; uniform float bands[16]; uniform vec3 place[16];
+// Each frequency has its place around the sphere: low ones below, high ones above, the same on both sides.
+// Every place is a soft hill, so the surface stays smooth like a drop of liquid.
+float sound(vec3 n) {
+  n.x = sqrt(n.x * n.x + .003);
+  float sum = 0.;
+  for (int i = 0; i < 16; i++) { float d = 1. - dot(n, place[i]), w = max(0., 1. - d * 11.), wide = max(0., 1. - d * 2.6); sum += (.72 * w * w + .3 * wide * wide * wide) * bands[i]; }
+  return sum / (1. + .55 * sum);
 }
-float dist(vec3 p) { float l = length(p); return l - .6 - amp * wave(p / max(l, .001)); }
+float dist(vec3 p) { float l = length(p); return l - .54 - .4 * sound(p / max(l, .001)); }
 vec3 shade(vec3 n, vec3 p, out float body) {
   float rim = pow(1. - clamp(n.z, 0., 1.), 2.2);
   vec3 q = p * 2.4 - n * .5; // light bends on its way in, so the inside seems deeper
@@ -36,10 +40,10 @@ vec3 shade(vec3 n, vec3 p, out float body) {
 }
 void main() {
   float r = length(u), z = 1., near = 9.; vec3 p = vec3(u, z); bool hit = false;
-  if (r < .95) for (int i = 0; i < 36; i++) {
+  if (r < .95) for (int i = 0; i < 48; i++) {
     p = vec3(u, z); float d = dist(p); near = min(near, d);
     if (d < .002) { hit = true; break; }
-    z -= max(d * .62, .004); if (z < -.35) break;
+    z -= max(d * .5, .004); if (z < -.35) break;
   }
   near = max(near, 0.);
   float halo = glow * .62 * exp(-near * 8.) * (1. - smoothstep(.72, .99, r)), body = 0.;
@@ -62,8 +66,8 @@ export class Orb {
   state = 'stopped'; source = {}; show = 'both'; mood = 'off'; onmood = null;
   /** Phrases on their way: id -> when it last changed. */
   #open = new Map();
-  #until = 0; #heard = 0; #loud = 0; #lastLevel = 0; #size = 0;
-  #now = { a: [...LOOKS.off[0]], b: [...LOOKS.off[1]], glow: 0, calm: 0, level: 0, t: Math.random() * 50 };
+  #until = 0; #heard = 0; #loud = 0; #bands = new Float32Array(16); #shape = new Float32Array(16); #lastLevel = 0; #size = 0;
+  #now = { a: [...LOOKS.off[0]], b: [...LOOKS.off[1]], glow: 0, level: 0, t: Math.random() * 50 };
   #then = 0; #gl = null; #at = {};
 
   constructor(canvas, size) {
@@ -93,6 +97,7 @@ export class Orb {
     else if (e.type === 'level') {
       this.#loud = Math.min(1, Math.max(0, (20 * Math.log10(e.rms + 1e-6) + 58) / 46));
       this.#lastLevel = now;
+      if (e.bands) this.#bands.set(e.bands.map(v => v / 100));
       if (this.#loud > .1) this.#heard = now;
     } else if (e.type === 'caption') {
       if (e.hidden || e.done) { if (this.#open.delete(e.id) && !e.hidden || !e.hidden && e.translation) this.#until = now + 900; }
@@ -124,7 +129,9 @@ export class Orb {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(gl.getAttribLocation(prog, 'p'), 2, gl.FLOAT, false, 0, 0);
-    for (const k of ['t', 'amp', 'glow', 'px', 'a', 'b']) this.#at[k] = gl.getUniformLocation(prog, k);
+    for (const k of ['t', 'glow', 'px', 'a', 'b', 'bands', 'place']) this.#at[k] = gl.getUniformLocation(prog, k);
+    // from the lowest point over the side to the highest, turned a little towards the viewer
+    gl.uniform3fv(this.#at.place, Array.from({ length: 16 }, (_, k) => { const w = Math.PI * k / 15, z = .32, l = Math.hypot(1, z); return [Math.sin(w) / l, -Math.cos(w) / l, z / l]; }).flat());
     this.#gl = gl;
     return true;
   }
@@ -132,23 +139,26 @@ export class Orb {
   #frame(time) {
     requestAnimationFrame(x => this.#frame(x));
     const gl = this.#gl, dt = time - this.#then;
-    if (!gl || !this.canvas.isConnected || dt < 30) return; // 30 pictures a second are enough
+    const n = this.#now;
+    // smooth while it sounds, 30 pictures a second are enough when it doesn't
+    if (!gl || !this.canvas.isConnected || dt < (n.level > .02 ? 14 : 30)) return;
     this.#then = time;
-    const n = this.#now, [a, b, glow, calm] = LOOKS[this.mood], s = Math.min(dt, 100) / 1000;
+    const [a, b, glow] = LOOKS[this.mood], s = Math.min(dt, 100) / 1000;
     const go = (from, to, speed) => from + (to - from) * (1 - Math.exp(-s * speed));
-    const quiet = this.mood === 'off' || this.mood === 'paused' || time - this.#lastLevel > 400;
-    const loud = quiet ? 0 : this.#loud;
-    n.level = go(n.level, loud, loud > n.level ? 14 : 4);
+    const quiet = this.mood === 'off' || this.mood === 'paused' || time - this.#lastLevel > 300;
+    n.level = 0;
+    // up at once, down a little slower, like the bars of an equalizer
+    this.#shape.forEach((v, i) => { const to = quiet ? 0 : this.#bands[i]; this.#shape[i] = go(v, to, to > v ? 38 : 11); n.level = Math.max(n.level, this.#shape[i]); });
     if (this.mood === 'off' && n.settled > 40) return; // nothing moves while it is off
     n.settled = this.mood === 'off' ? (n.settled ?? 0) + 1 : 0;
     n.a = n.a.map((v, i) => go(v, a[i], 4)); n.b = n.b.map((v, i) => go(v, b[i], 4));
-    n.glow = go(n.glow, glow, 4); n.calm = go(n.calm, calm, 3);
-    const still = matchMedia('(prefers-reduced-motion: reduce)').matches ? .35 : 1;
-    n.t += s * (.5 + n.calm + 2.2 * n.level) * still;
-    const pulse = this.mood === 'loading' || this.mood === 'translate' ? .1 * Math.sin(time / 260) : 0;
+    n.glow = go(n.glow, glow, 4);
+    const soft = matchMedia('(prefers-reduced-motion: reduce)').matches ? .35 : 1;
+    n.t += s * .5 * soft; // only the light inside flows by itself
+    gl.uniform1fv(this.#at.bands, this.#shape.map(v => soft * v ** 1.4));
+    const pulse = this.mood === 'loading' ? .15 * Math.sin(time / 260) : 0;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.uniform1f(this.#at.t, n.t);
-    gl.uniform1f(this.#at.amp, .012 + .02 * n.calm + .13 * n.level * still);
     gl.uniform1f(this.#at.glow, n.glow + pulse + .3 * n.level);
     gl.uniform1f(this.#at.px, 2 / this.canvas.width);
     gl.uniform3fv(this.#at.a, n.a); gl.uniform3fv(this.#at.b, n.b);

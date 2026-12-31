@@ -15,7 +15,7 @@ private const val HOST = "app.local"
 
 /** One of the app's own pages. It can load nothing but the files packed into the app. */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-class Page(context: Context, private val file: String, private val levels: Boolean, private val gone: () -> Unit) : WebView(context) {
+class Page(context: Context, private val file: String, private val gone: () -> Unit) : WebView(context) {
     init {
         setBackgroundColor(Color.TRANSPARENT)
         settings.javaScriptEnabled = true
@@ -42,9 +42,7 @@ class Page(context: Context, private val file: String, private val levels: Boole
         Core.pages += this
     }
 
-    fun event(json: String) {
-        if (levels || !json.contains("\"type\":\"level\"")) run("window.__event?.($json)")
-    }
+    fun event(json: String) = run("window.__event?.($json)")
 
     fun run(js: String, result: ((String) -> Unit)? = null) = Core.main.post { if (this in Core.pages) evaluateJavascript(js, result) }
 

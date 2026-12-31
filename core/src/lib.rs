@@ -5,5 +5,6 @@ pub mod models;
 pub mod settings;
 pub use tinyasr;
 pub mod engine;
+pub mod meter;
 pub mod translate;
 pub mod app;

@@ -8,7 +8,9 @@ let s, locale = 'ru', paused = false, state = 'stopped', source = {};
 const phrases = new Map();
 /** One rolling text for each part of the window; see `layout`. */
 let panes = [], shape = '';
-let lastWord = 0;
+let lastWord = 0, lastSound = 0, folded = false;
+/** The background folds into the sphere after this long (ms) without sound. */
+const FOLD = 10000;
 /** A pause this long (ms) starts a new line; shorter ones don't break the text. */
 const LONG_PAUSE = 2000;
 const EASE = 'cubic-bezier(.3, 0, .2, 1)';
@@ -49,6 +51,8 @@ function layout() {
   const lineOf = k => o[k === 'o' ? 'original' : 'translation'].size * 1.28;
   const ball = o.orb && orb.works ? Math.max(24, Math.min(o.orb_size, innerHeight - 8)) : 0;
   if (ball) orb.resize(ball);
+  box.classList.toggle('ball', ball > 0);
+  box.style.setProperty('--ball', `${ball}px`);
   box.style.paddingLeft = ball ? `${ball + 12}px` : '';
   if (ball && o.align === 'center') box.style.paddingRight = `${ball + 12}px`; else box.style.paddingRight = '';
   let room = box.clientHeight - 16, lines = o.max_lines;
@@ -197,7 +201,7 @@ function age(p) {
   for (const e of Object.values(p.said)) p.ageing.push(e.animate([{ opacity: 1 }, { opacity: 0 }], { delay: s.overlay.hold_seconds * 1000 - passed, duration: fadeTime(), fill: 'both', easing: 'ease-in-out' }));
 }
 
-/** Rolls each pane up just enough to show its last line; it never rolls back. */
+/** Rolls each pane up just enough to show its last line; back only when what it showed has become shorter by lines. */
 function fit() {
   let shown = false;
   for (const pane of panes) {
@@ -205,14 +209,30 @@ function fit() {
     // the upper part grows smoothly, so the lower one glides down
     if (pane !== panes.at(-1)) pane.el.style.height = `${Math.min(pane.roll.offsetHeight, pane.size)}px`;
     if (!s.overlay.auto_scroll) continue;
-    pane.shift = Math.max(pane.shift, pane.roll.offsetHeight - pane.size);
+    const need = Math.max(0, pane.roll.offsetHeight - pane.size);
+    if (need > pane.shift || pane.shift - need > pane.line * 1.2) pane.shift = need;
     pane.roll.style.transform = `translateY(${-pane.shift}px)`;
     pane.el.classList.toggle('moved', pane.shift > 0);
   }
-  const empty = !shown && !editing && !leaving;
+  const fold = folds(shown);
+  if (fold !== folded) {
+    folded = fold;
+    box.classList.toggle('folded', fold);
+    if (fold && shown) fade();
+  }
+  const empty = folded || (!shown && !editing && !leaving);
   box.classList.toggle('empty', empty);
   if (empty !== emptySent) { emptySent = empty; call('overlay_empty', { on: empty }); }
   hint.hidden = shown;
+}
+
+/** Whether only the sphere is to be seen: no sound for a while; it unfolds again with the first words. */
+function folds(shown) {
+  if (!s.overlay.auto_hide || !box.classList.contains('ball') || editing || leaving) return false;
+  const now = Date.now();
+  if (!shown) return folded || state === 'stopped' || now - lastWord > FOLD;
+  // text that is never to go (0) stays
+  return s.overlay.hold_seconds > 0 && now - Math.max(lastSound, lastWord) > FOLD;
 }
 
 /** Takes out text that has rolled out of sight, whole lines of it, without moving the rest. */
@@ -223,12 +243,17 @@ function prune() {
       while (pane.blocks.length > 60) pane.blocks.shift().remove();
       continue;
     }
-    const top = e => e.getBoundingClientRect().top, zero = top(pane.roll), limit = zero + pane.shift - 2 * pane.line, high = pane.roll.offsetHeight;
-    while (pane.blocks.length > 1 && top(pane.blocks[1]) <= limit) pane.blocks.shift().remove();
+    const top = e => e.getBoundingClientRect().top, zero = top(pane.roll), limit = zero + pane.shift - 2 * pane.line;
+    // something that stays, to see how far the rest moves up
+    const stays = [...pane.roll.querySelectorAll('i')].find(e => top(e) > limit), was = stays && top(stays);
+    // counted first, then removed: each one that goes moves the next into its place
+    const old = pane.blocks.filter((b, i) => i + 1 < pane.blocks.length && top(pane.blocks[i + 1]) <= limit).length;
+    for (const b of pane.blocks.splice(0, old)) b.remove();
     // a long paragraph loses its first lines: the next word begins a line anyway, so the rest keeps its places
     const p = pane.kinds.length === 1 || s.show !== 'both' ? pane.blocks[0]?.querySelector('p') : null;
     if (p) {
-      const words = [...p.querySelectorAll('i')], n = words.findIndex(e => top(e) > limit), out = new Set(n > 0 ? words.slice(0, n) : []);
+      const from = stays ? limit + top(stays) - was : limit; // after the removal above
+      const words = [...p.querySelectorAll('i')], n = words.findIndex(e => top(e) > from), out = new Set(n > 0 ? words.slice(0, n) : []);
       if (out.size) {
         for (const q of phrases.values()) for (const span of Object.values(q.said)) {
           if (span.parentNode !== p || !q.c.done || !span.words) continue;
@@ -242,9 +267,9 @@ function prune() {
         p.style.transition = '';
       }
     }
-    const gone = high - pane.roll.offsetHeight;
+    const gone = stays?.isConnected ? Math.round(was - top(stays)) : 0;
     if (!gone) continue;
-    pane.shift -= gone;
+    pane.shift = Math.max(0, pane.shift - gone);
     pane.roll.style.transition = 'none';
     pane.roll.style.transform = `translateY(${-pane.shift}px)`;
     pane.roll.offsetHeight; // applies the jump before the transition is back
@@ -319,7 +344,8 @@ function status() {
 }
 
 setInterval(() => {
-  if (!s || !phrases.size) return;
+  if (!s) return;
+  if (!phrases.size) return fit();
   const now = Date.now(), hold = s.overlay.hold_seconds, quiet = (now - lastWord) / 1000;
   if (state === 'stopped' && quiet > Math.min(hold || 4, 4)) return fade();
   // a phrase nobody will finish any more ages like the others
@@ -332,6 +358,7 @@ setInterval(() => {
 
 onCore(e => {
   orb.event(e);
+  if (e.type === 'level' && e.rms > .002) lastSound = Date.now();
   switch (e.type) {
     case 'settings': return apply(e.settings);
     case 'caption': return e.hidden ? undefined : caption(e);

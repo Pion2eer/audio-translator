@@ -272,7 +272,7 @@ function subsPage() {
     h('div.rows', null,
       toggle('overlay.visible', T('Показывать окно', 'Show the window')),
       showRow(), layoutRow(),
-      toggle('overlay.orb', T('Показывать сферу', 'Show the sphere'), T('Форма следует за звуком. Бирюзовая: слушает, розово-фиолетовая: переводит, янтарная: пауза, красная: нет звука', 'Its shape follows the sound. Teal: listening, pink and violet: translating, amber: paused, red: no sound')),
+      toggle('overlay.orb', T('Показывать сферу', 'Show the sphere'), T('Каждая частота звука двигает своё место: низкие внизу, высокие вверху. Бирюзовая: слушает, розово-фиолетовая: переводит, янтарная: пауза, красная: нет звука', 'Every frequency moves its own place: low ones below, high ones above. Teal: listening, pink and violet: translating, amber: paused, red: no sound')),
       range('overlay.orb_size', T('Размер сферы', 'Size of the sphere'), 24, 160),
       row(T('Цвет второго собеседника', 'Colour of the other speaker'), T('Для двустороннего перевода: тот, кто говорит на языке перевода', 'Two-way conversation: the one who speaks the target language'), colour('overlay.other_color', T('Цвет второго собеседника', 'Colour of the other speaker'))),
       row(T('Цвет фона', 'Background'), null, colour('overlay.background', T('Цвет фона', 'Background'))),
@@ -287,7 +287,7 @@ function subsPage() {
       range('overlay.max_lines', T('Строк на экране, не больше', 'Lines on screen, at most'), 1, 12),
       range('overlay.hold_seconds', T('Сколько держать фразу', 'How long a phrase stays'), 0, 60, T(' с', ' s'), T('Потом она постепенно становится прозрачной за такое же время. 0: не убирать', 'Then it slowly turns transparent, taking as long again. 0: keep it')),
       toggle('overlay.auto_scroll', T('Прокручивать к новым фразам', 'Scroll to new phrases')),
-      toggle('overlay.auto_hide', T('Прятать окно, когда никто не говорит', 'Hide the window when nobody speaks'))),
+      toggle('overlay.auto_hide', T('Прятать окно, когда никто не говорит', 'Hide the window when nobody speaks'), T('После 10 секунд тишины подложка сворачивается в сферу, а с началом перевода разворачивается', 'After 10 seconds of silence the background folds into the sphere and unfolds when translation starts'))),
     h('div.two', null, style('translation', T('Текст перевода', 'Translation text')), style('original', T('Текст оригинала', 'Original text'))),
   ];
 }

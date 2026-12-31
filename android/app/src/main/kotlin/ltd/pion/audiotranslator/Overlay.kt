@@ -48,7 +48,7 @@ class Overlay(private val app: Context) {
     }
 
     private fun load(f: Frame) {
-        page = Page(app, "overlay.html", false) { if (frame === f) load(f) }.also { f.addView(it) }
+        page = Page(app, "overlay.html") { if (frame === f) load(f) }.also { f.addView(it) }
     }
 
     private fun hide() {

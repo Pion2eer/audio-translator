@@ -45,7 +45,7 @@ class MainActivity : Activity() {
     }
 
     private fun load() {
-        page = Page(this, "index.html", true) { if (!isDestroyed) load() }.also { root.addView(it) }
+        page = Page(this, "index.html") { if (!isDestroyed) load() }.also { root.addView(it) }
     }
 
     /** The bars around the page follow its theme. */

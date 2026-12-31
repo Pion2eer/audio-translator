@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tinyasr::{Event as Asr, Models, Session, Vad, VadState, Word};
 
-const SR: usize = 16_000;
+pub const SR: usize = 16_000;
 /// Sound kept from before speech was noticed, so its first syllable isn't lost.
 const PREROLL: usize = SR * 6 / 10;
 /// Speech needed before the language is judged, and before the judgement is final.
@@ -41,7 +41,8 @@ pub enum Event {
     Language { code: String, sure: f32 },
     /// Speech in a language whose models aren't installed.
     Need { lang: String, files: Vec<String> },
-    Level { rms: f32 },
+    /// How loud it is, and how strong each frequency band is (0 to 100, low to high); about 30 times a second.
+    Level { rms: f32, bands: [u8; crate::meter::BANDS] },
     /// The device can't keep up; this much sound was skipped.
     Skipped { ms: u64 },
     Error { code: &'static str, message: String },
@@ -98,6 +99,7 @@ struct Shared {
     muted: Mutex<Mute>,
     jobs: Mutex<Jobs>,
     wake: Condvar,
+    meter: Mutex<crate::meter::Meter>,
     failed: AtomicBool,
 }
 
@@ -151,6 +153,7 @@ impl Engine {
             muted: Mutex::default(),
             jobs: Mutex::default(),
             wake: Condvar::new(),
+            meter: Mutex::default(),
             failed: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).stack_size(8 << 20).spawn(f).expect("thread");
@@ -167,6 +170,11 @@ impl Engine {
 
     /// Mono 16 kHz sound, as it is captured; silence too. Never blocks.
     pub fn push(&self, pcm: Vec<f32>) {
+        // measured here, not where speech is recognized: that thread may be busy, and the picture has to keep up
+        let level = lock(&self.sh.meter).feed(&pcm);
+        if let Some((rms, bands)) = level {
+            (self.sh.sink)(Event::Level { rms, bands });
+        }
         let n = pcm.len();
         if self.sh.queued.load(Ordering::Relaxed) + n > MAX_BACKLOG {
             self.sh.skipped.fetch_add(n as u64, Ordering::Relaxed);
@@ -257,14 +265,13 @@ struct Listener {
     /// Samples since the start of the run.
     clock: u64,
     heard_at: Instant,
-    level: (f32, usize),
     state: State,
     needed: Option<(String, Instant)>,
 }
 
 impl Listener {
     fn new(sh: Arc<Shared>, rx: Receiver<Msg>) -> Listener {
-        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, other_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), level: (0.0, 0), state: State::Stopped, needed: None }
+        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, other_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), state: State::Stopped, needed: None }
     }
 
     fn emit(&self, e: Event) {
@@ -307,12 +314,6 @@ impl Listener {
             }
         }
         self.clock += pcm.len() as u64;
-        self.level.0 += pcm.iter().map(|x| x * x).sum::<f32>();
-        self.level.1 += pcm.len();
-        if self.level.1 >= SR / 10 {
-            self.emit(Event::Level { rms: (self.level.0 / self.level.1 as f32).sqrt() });
-            self.level = (0.0, 0);
-        }
         let voiced = self.gate(&pcm);
         Ok(Heard { pcm, voiced })
     }
