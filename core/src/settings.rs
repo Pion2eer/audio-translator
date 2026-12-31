@@ -98,6 +98,9 @@ pub struct Overlay {
     pub background: String,
     /// Two-way conversation: the text of the one who speaks the target language.
     pub other_color: String,
+    /// The sphere that shows the state, and its size in pixels.
+    pub orb: bool,
+    pub orb_size: u32,
     pub background_opacity: u32,
     pub radius: u32,
     /// The original above the translation ("stacked") or to its left ("columns").
@@ -181,6 +184,8 @@ impl Default for Overlay {
             height: 190,
             background: "#101418".into(),
             other_color: "#7FD6FF".into(),
+            orb: true,
+            orb_size: if PHONE { 44 } else { 60 },
             background_opacity: 72,
             radius: 14,
             layout: "stacked".into(),
@@ -239,6 +244,7 @@ impl Settings {
         o.height = o.height.clamp(48, 4000);
         o.background_opacity = o.background_opacity.min(100);
         o.radius = o.radius.min(60);
+        o.orb_size = o.orb_size.clamp(24, 160);
         o.max_lines = o.max_lines.clamp(1, 20);
         o.hold_seconds = o.hold_seconds.min(600);
         one_of(&mut o.align, &["left", "center", "right"]);

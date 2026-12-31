@@ -66,6 +66,7 @@ progress::-webkit-progress-bar { background: transparent; } progress::-webkit-pr
 .route .b { min-height: 42px; }
 .live { display: flex; align-items: center; gap: 12px; margin: 18px 0 14px; flex-wrap: wrap; }
 .live .main { min-height: 44px; padding: 0 22px; font-size: 15px; }
+.orb { display: flex; align-items: center; gap: 2px; } .orb canvas { margin: -8px 0; } .orb span { min-width: 150px; font-weight: 600; }
 .lamps { display: flex; gap: 16px; margin-left: auto; color: var(--soft); font-size: 13px; }
 .lamp { display: flex; gap: 6px; align-items: center; } .lamp::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
 .lamp.on { color: var(--ink); } .lamp.on::before { background: var(--ok); } .lamp.busy::before { background: var(--mark); } .lamp.bad::before { background: var(--bad); }

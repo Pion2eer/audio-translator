@@ -1,4 +1,5 @@
 import { call, onCore, android, T, setUiLanguage, applyLook, linesOf, Steady, write } from './common.js';
+import { Orb, moodName } from './orb.js';
 
 let S;            // the last snapshot, kept up to date by events
 let page = 'live';
@@ -118,6 +119,10 @@ setInterval(() => {
   const now = Date.now() - lastSound > 12000;
   if (now !== silent) { silent = now; refreshLive(); }
 }, 1000);
+/** One canvas for all visits to the page: a browser gives out only so many WebGL contexts. */
+const orbView = document.createElement('canvas'), orbWord = document.createElement('span'), orb = new Orb(orbView, 84);
+orbView.ariaHidden = 'true';
+orb.onmood = m => { orbWord.textContent = moodName(m); };
 function livePage() {
   const s = S.settings;
   const devices = () => {
@@ -136,6 +141,7 @@ function livePage() {
       seg('audio.source', [['system', SOUND()], ['mic', T('Микрофон', 'Microphone')]], T('Источник звука', 'Sound source')), device,
       !android && h('button.b', { id: 'mute', type: 'button', title: T('Вы не слышите компьютер, а субтитры продолжают идти', 'You don\'t hear the computer, the subtitles go on'), onclick: () => call('mute', { on: !S.muted }).catch(fail) })),
     h('div.live', null,
+      h('div.orb', null, orb.works && orbView, orbWord),
       h('button.b.main', { id: 'go', type: 'button', onclick: () => call(S.running ? 'stop' : 'start').catch(fail) }),
       h('button.b', { id: 'pause', type: 'button', onclick: () => call('pause', { on: !S.paused }).catch(fail) }),
       h('div.lamps', null,
@@ -156,6 +162,7 @@ function livePage() {
 /** Everything on the live page that changes by itself. */
 function refreshLive() {
   if (page !== 'live') return;
+  orbWord.textContent = moodName(orb.mood);
   const $ = id => document.getElementById(id);
   const src = S.source, run = S.running, bad = (run || android) && src.problem;
   $('go').replaceChildren(icon(run ? 'stop' : 'play'), run ? T('Остановить', 'Stop') : T('Начать перевод', 'Start translating'));
@@ -265,6 +272,8 @@ function subsPage() {
     h('div.rows', null,
       toggle('overlay.visible', T('Показывать окно', 'Show the window')),
       showRow(), layoutRow(),
+      toggle('overlay.orb', T('Показывать сферу', 'Show the sphere'), T('Форма следует за звуком. Бирюзовая: слушает, розово-фиолетовая: переводит, янтарная: пауза, красная: нет звука', 'Its shape follows the sound. Teal: listening, pink and violet: translating, amber: paused, red: no sound')),
+      range('overlay.orb_size', T('Размер сферы', 'Size of the sphere'), 24, 160),
       row(T('Цвет второго собеседника', 'Colour of the other speaker'), T('Для двустороннего перевода: тот, кто говорит на языке перевода', 'Two-way conversation: the one who speaks the target language'), colour('overlay.other_color', T('Цвет второго собеседника', 'Colour of the other speaker'))),
       row(T('Цвет фона', 'Background'), null, colour('overlay.background', T('Цвет фона', 'Background'))),
       range('overlay.background_opacity', T('Непрозрачность фона', 'Background opacity'), 0, 100, '%'),
@@ -453,6 +462,7 @@ function onDownloads(d) {
   if (settled || Date.now() - lastStatus > 700) act(); else statusTimer = setTimeout(act, 400);
 }
 onCore(e => {
+  orb.event(e);
   if (!S) return;
   switch (e.type) {
     case 'settings': {
@@ -495,6 +505,7 @@ window.__back = () => page !== 'live' && (go('live'), true);
 addEventListener('contextmenu', e => { if (!e.target.closest('input, article')) e.preventDefault(); });
 
 S = await call('snapshot');
+for (const e of [{ type: 'state', state: S.paused ? 'paused' : S.state }, { type: 'source', source: S.source }, { type: 'settings', settings: S.settings }]) orb.event(e);
 S.updating = null;
 langs = S.languages;
 if (S.paused) S.state = 'paused';

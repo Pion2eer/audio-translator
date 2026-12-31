@@ -1,7 +1,8 @@
 import { call, onCore, android, T, setUiLanguage, applyLook, linesOf, Steady } from './common.js';
+import { Orb } from './orb.js';
 
 const $ = id => document.getElementById(id);
-const box = $('box'), list = $('captions'), hint = $('hint'), dot = $('dot');
+const box = $('box'), list = $('captions'), hint = $('hint'), dot = $('dot'), orb = new Orb($('orb'), 60);
 let s, locale = 'ru', paused = false, state = 'stopped', source = {};
 /** id -> { c: caption, o, t: its steady texts, said: its spans by kind, born, doneAt } in the order they were said */
 const phrases = new Map();
@@ -22,6 +23,7 @@ function apply(settings) {
   list.classList.toggle('scroll', !s.overlay.auto_scroll);
   const titles = { pause: T('Пауза', 'Pause'), source: T('Сменить источник звука', 'Switch the sound source'), swap: T('Поменять языки местами', 'Swap the languages'), open: T('Настройки', 'Settings'), lock: T('Закрепить и пропускать клики', 'Lock and let clicks through'), hide: T('Скрыть субтитры', 'Hide subtitles'), original: s.show === 'translate' ? T('Показать оригинал', 'Show the original') : T('Скрыть оригинал', 'Hide the original') };
   for (const b of document.querySelectorAll('#bar button')) if (titles[b.dataset.act]) b.title = b.ariaLabel = titles[b.dataset.act];
+  orb.event({ type: 'settings', settings });
   layout();
   status();
 }
@@ -45,6 +47,10 @@ function layout() {
   }
   for (const pane of panes) for (const e of pane.roll.querySelectorAll('p')) e.style.minHeight = '';
   const lineOf = k => o[k === 'o' ? 'original' : 'translation'].size * 1.28;
+  const ball = o.orb && orb.works ? Math.max(24, Math.min(o.orb_size, innerHeight - 8)) : 0;
+  if (ball) orb.resize(ball);
+  box.style.paddingLeft = ball ? `${ball + 12}px` : '';
+  if (ball && o.align === 'center') box.style.paddingRight = `${ball + 12}px`; else box.style.paddingRight = '';
   let room = box.clientHeight - 16, lines = o.max_lines;
   for (const pane of panes) {
     const line = Math.max(...pane.kinds.map(lineOf));
@@ -302,6 +308,7 @@ function status() {
   m.title = m.ariaLabel = muted ? T('Включить звук', 'Turn the sound on') : T('Выключить звук, субтитры останутся', 'Turn the sound off, keep the subtitles');
   const problem = source.problem && state !== 'stopped';
   dot.className = state === 'stopped' ? '' : paused ? 'paused' : problem ? 'problem' : 'on';
+  $('orb').classList.toggle('on', !!s?.overlay.orb && orb.works && state !== 'stopped');
   const key = s?.hotkeys?.overlay;
   hint.textContent = leaving ? android ? T('Субтитры скрыты. Вернуть их можно в приложении', 'Subtitles are hidden. Show them again in the app') : T(`Субтитры скрыты. Вернуть: ${key ? key + ' или ' : ''}значок у часов`, `Subtitles are hidden. To get them back: ${key ? key + ' or ' : ''}the icon by the clock`)
     : editing ? T('Здесь будут субтитры. Окно можно передвинуть и растянуть', 'Subtitles will appear here. Move or resize the window')
@@ -324,6 +331,7 @@ setInterval(() => {
 }, 400);
 
 onCore(e => {
+  orb.event(e);
   switch (e.type) {
     case 'settings': return apply(e.settings);
     case 'caption': return e.hidden ? undefined : caption(e);
@@ -371,4 +379,5 @@ addEventListener('contextmenu', e => e.preventDefault());
 
 const snap = await call('snapshot');
 locale = snap.system_locale; state = snap.paused ? 'paused' : snap.state; paused = snap.paused; source = snap.source; muted = !!snap.muted;
+orb.event({ type: 'state', state }); orb.event({ type: 'source', source });
 apply(snap.settings);
