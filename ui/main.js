@@ -276,7 +276,7 @@ function subsPage() {
     h('h2', null, T('Фразы', 'Phrases')),
     h('div.rows', null,
       range('overlay.max_lines', T('Строк на экране, не больше', 'Lines on screen, at most'), 1, 12),
-      range('overlay.hold_seconds', T('Сколько держать текст после паузы', 'How long the text stays after a pause'), 0, 60, T(' с', ' s'), T('Пока люди говорят, строки не исчезают, а плавно уходят вверх. 0: не убирать', 'While people speak, lines never vanish, they roll up. 0: keep them')),
+      range('overlay.hold_seconds', T('Сколько держать фразу', 'How long a phrase stays'), 0, 60, T(' с', ' s'), T('Потом она постепенно становится прозрачной за такое же время. 0: не убирать', 'Then it slowly turns transparent, taking as long again. 0: keep it')),
       toggle('overlay.auto_scroll', T('Прокручивать к новым фразам', 'Scroll to new phrases')),
       toggle('overlay.auto_hide', T('Прятать окно, когда никто не говорит', 'Hide the window when nobody speaks'))),
     h('div.two', null, style('translation', T('Текст перевода', 'Translation text')), style('original', T('Текст оригинала', 'Original text'))),

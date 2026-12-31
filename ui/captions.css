@@ -5,9 +5,13 @@
 .captions .other p.t { color: var(--other-color); } .captions .other p.o { color: color-mix(in srgb, var(--other-color) 78%, #8a979b); }
 .captions .phrase.pair { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; align-items: baseline; }
 .captions .phrase.pair > .o { grid-column: 1; } .captions .phrase.pair > .t { grid-column: 2; grid-row: 1; }
-.pane { overflow: hidden; } .pane p { transition: min-height .6s cubic-bezier(.3, 0, .2, 1); } .pane > .roll { transition: transform .6s cubic-bezier(.3, 0, .2, 1); }
-.pane.moved { mask-image: linear-gradient(transparent, #000 14px); }
+.captions i { font-style: normal; display: inline-block; max-width: 100%; } .captions .rtl i { display: inline; }
+.ghost { position: absolute; white-space: nowrap; pointer-events: none; }
+@property --edge { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.pane { overflow: hidden; --edge: 0px; transition: --edge .9s ease-out, height .7s cubic-bezier(.3, 0, .2, 1); mask-image: linear-gradient(transparent, #000 var(--edge)); }
+.pane.moved { --edge: 24px; }
+.pane p { transition: min-height .9s cubic-bezier(.3, 0, .2, 1); } .pane > .roll { position: relative; transition: transform .9s cubic-bezier(.3, 0, .2, 1); }
 .pane + .pane { margin-top: 5px; }
-#captions { transition: opacity .7s ease-in-out; } #captions.gone { opacity: 0; }
+#captions { transition: opacity 1.5s ease-in-out; } #captions.gone { opacity: 0; }
 .fresh { animation: fresh .35s ease-out; } @keyframes fresh { from { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .pane > .roll, .pane p { transition: none; } .fresh { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pane, .pane > .roll, .pane p { transition: none; } .fresh { animation: none; } }

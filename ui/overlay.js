@@ -1,13 +1,16 @@
-import { call, onCore, android, T, setUiLanguage, applyLook, linesOf, Steady, write } from './common.js';
+import { call, onCore, android, T, setUiLanguage, applyLook, linesOf, Steady } from './common.js';
 
 const $ = id => document.getElementById(id);
 const box = $('box'), list = $('captions'), hint = $('hint'), dot = $('dot');
 let s, locale = 'ru', paused = false, state = 'stopped', source = {};
-/** id -> { c: caption, o, t: its steady texts } in the order they were said */
+/** id -> { c: caption, o, t: its steady texts, said: its spans by kind, born, doneAt } in the order they were said */
 const phrases = new Map();
 /** One rolling text for each part of the window; see `layout`. */
 let panes = [], shape = '';
 let lastWord = 0;
+/** A pause this long (ms) starts a new line; shorter ones don't break the text. */
+const LONG_PAUSE = 2000;
+const EASE = 'cubic-bezier(.3, 0, .2, 1)';
 let muted = false, leaving = false, emptySent = null, editing = false;
 
 function apply(settings) {
@@ -35,8 +38,9 @@ function layout() {
     panes = kinds.map(k => {
       const el = document.createElement('div'), roll = document.createElement('div');
       el.className = 'pane'; roll.className = 'roll'; el.append(roll);
-      return { kinds: k, el, roll, shift: 0, rows: new Map() };
+      return { kinds: k, el, roll, shift: 0, blocks: [], last: null };
     });
+    for (const p of phrases.values()) { p.said = {}; p.placed = new Set(); }
     list.replaceChildren(...panes.map(p => p.el));
   }
   for (const pane of panes) for (const e of pane.roll.querySelectorAll('p')) e.style.minHeight = '';
@@ -47,46 +51,153 @@ function layout() {
     let n = Math.min(lines, Math.max(1, Math.floor(room / line)));
     // the original gets a third, the translation is what people read
     if (panes.length > 1 && pane === panes[0]) n = Math.max(1, Math.round(Math.min(o.max_lines, Math.floor(room / lineOf('t'))) / 3));
-    pane.size = n * line;
+    pane.size = n * line; pane.line = line;
     pane.el.style.maxHeight = `${pane.size}px`;
     pane.el.style.overflowY = o.auto_scroll ? 'hidden' : 'auto';
     room -= pane.size + 5; lines = Math.max(1, lines - n);
   }
-  for (const p of phrases.values()) draw(p);
+  drawAll();
+  for (const p of phrases.values()) age(p);
   fit();
 }
 
-function draw(p) {
-  // [text, isTranslation]; both parts pass through a filter that only adds words until the phrase is final
-  const c = { ...p.c, text: p.o.text, translation: p.t.text };
-  for (const [text, isT] of linesOf(c, s.show)) {
-    const kind = isT ? 't' : 'o', pane = panes.find(x => x.kinds.includes(kind));
-    if (!pane || (!text && !pane.rows.has(p.c.id))) continue;
-    let row = pane.rows.get(p.c.id);
-    if (!row) {
-      row = document.createElement('div');
-      row.className = 'phrase' + (s.show === 'both' && pane.kinds.length > 1 ? ' pair' : '');
-      row.classList.toggle('other', !!p.c.other);
-      pane.rows.set(p.c.id, row);
-      pane.roll.append(row);
-    }
-    let e = row.querySelector('.' + kind);
-    if (!e) { e = document.createElement('p'); e.className = kind; e.dir = 'auto'; row.append(e); }
-    if (!write(e, text)) continue;
-    // a line once taken is kept while the phrase grows; if the final text is shorter, the gap closes slowly
-    const kept = parseFloat(e.style.minHeight) || 0;
-    e.style.minHeight = '';
-    const own = e.offsetHeight;
-    e.style.minHeight = `${Math.max(kept, own)}px`;
-    if (kept > own && p.c.done) { e.offsetHeight; e.style.minHeight = `${own}px`; }
+/** Words, each to be an element of its own: they fade in, slide and scroll away one by one. */
+const split = text => text.match(/[\u3040-\u30FF\u3400-\u9FFF][^\p{L}\p{N}\s]*|[^\s\u3040-\u30FF\u3400-\u9FFF]+|\s+/gu)?.filter(w => w.trim()) ?? [];
+const JOINED = /[\u3040-\u30FF\u3400-\u9FFF]/;
+const RTL = /[\u0590-\u08FF\uFB1D-\uFEFC]/;
+
+/** Leaves a picture of a word where it stood, which fades away: nothing on screen goes at once. */
+function ghost(e, [x, y], opacity) {
+  const p = e.closest('p'), roll = e.closest('.roll'), r = roll.getBoundingClientRect(), g = document.createElement('div'), q = document.createElement('p');
+  g.className = 'ghost' + (p.parentNode.classList.contains('other') ? ' other' : '');
+  g.ariaHidden = 'true';
+  g.style.left = `${x - r.left}px`; g.style.top = `${y - r.top}px`;
+  q.className = p.classList.contains('t') ? 't' : 'o';
+  q.textContent = e.textContent;
+  g.append(q); roll.append(g);
+  g.animate([{ opacity }, { opacity: 0 }], { duration: 500, easing: 'ease-in-out', fill: 'forwards' }).onfinish = () => g.remove();
+}
+
+/** The words two texts share, in order: pairs of places in the old and the new one. */
+function shared(old, now) {
+  const t = Array.from({ length: old.length + 1 }, () => new Uint16Array(now.length + 1)), out = [];
+  for (let i = old.length - 1; i >= 0; i--) for (let j = now.length - 1; j >= 0; j--) t[i][j] = old[i] === now[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  for (let i = 0, j = 0; i < old.length && j < now.length;) {
+    if (old[i] === now[j]) out.push([i++, j++]);
+    else if (t[i + 1][j] >= t[i][j + 1]) i++; else j++;
   }
+  return out;
+}
+
+const appear = (e, delay = 0) => e.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, delay, easing: 'ease-out', fill: 'backwards' });
+
+/** Puts text into a span. Words that stay are not touched: they slide to their new place; the others fade in and out. */
+function write(span, text) {
+  const now = split(text).slice(span.cut ?? 0), old = span.words ??= [];
+  let n = 0;
+  while (n < now.length && n < old.length && now[n] === old[n].w) n++;
+  if (n === now.length && n === old.length) return false;
+  const all = [...span.parentNode.querySelectorAll('i')], at = n < old.length ? all.indexOf(old[n].e) : all.findIndex(e => e.parentNode !== span && span.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const place = e => { const r = e.getBoundingClientRect(); return [r.left, r.top]; };
+  const before = at < 0 ? [] : all.slice(at).map(e => [e, place(e), getComputedStyle(e).opacity * getComputedStyle(e.parentNode).opacity]);
+  const keep = new Map(shared(old.slice(n).map(x => x.w), now.slice(n)).map(([i, j]) => [j + n, old[i + n]])), kept = new Set(keep.values());
+  const gone = new Set(old.slice(n).filter(x => !kept.has(x)).map(x => x.e));
+  for (const [e, xy, o] of before) if (gone.has(e)) ghost(e, xy, o);
+  for (const x of old.slice(n)) if (gone.has(x.e)) { x.e.remove(); x.gap.remove(); }
+  let next = null;
+  const tail = [];
+  for (let j = now.length - 1; j >= n; j--) {
+    let x = keep.get(j);
+    if (!x) {
+      x = { w: now[j], e: document.createElement('i'), gap: document.createTextNode(JOINED.test(now[j]) ? '' : ' ') };
+      x.e.textContent = x.w;
+      span.insertBefore(x.e, next); span.insertBefore(x.gap, next);
+      appear(x.e, gone.size ? 150 : 0);
+    }
+    next = x.e;
+    tail.unshift(x);
+  }
+  span.words = [...old.slice(0, n), ...tail];
+  for (const [e, xy, o] of before) {
+    if (!e.isConnected) continue;
+    for (const a of e.getAnimations()) if (a.id === 'slide') a.cancel();
+    const [x2, y2] = place(e), dx = xy[0] - x2;
+    if (Math.abs(xy[1] - y2) > 4) { ghost(e, xy, o); appear(e, 150); }
+    else if (Math.abs(dx) > 1) e.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { id: 'slide', duration: 500 + Math.abs(dx), easing: EASE });
+  }
+  return true;
+}
+
+/** Gives a phrase its place: right after the one before it or, after a long pause or from someone else, on a new line. */
+function put(pane, p) {
+  p.placed.add(pane);
+  const l = pane.last, gap = l ? p.c.start - l.c.end : 0;
+  let b = pane.blocks.at(-1);
+  // in columns a very long paragraph would let the two sides drift apart
+  if (!b || !l || gap > LONG_PAUSE || gap < -3000 || !!l.c.other !== !!p.c.other || l.c.src !== p.c.src || (pane.kinds.length > 1 && s.show === 'both' && b.textContent.length > 500)) {
+    b = document.createElement('div');
+    b.className = 'phrase' + (s.show === 'both' && pane.kinds.length > 1 ? ' pair' : '') + (p.c.other ? ' other' : '');
+    pane.roll.append(b);
+    pane.blocks.push(b);
+  }
+  pane.last = p;
+  for (const k of pane.kinds) {
+    let e = b.querySelector('.' + k);
+    if (!e) { e = document.createElement('p'); e.className = k; e.dir = 'auto'; b.append(e); }
+    p.said[k] = e.appendChild(document.createElement('span'));
+  }
+}
+
+/**
+ * Draws the phrases in order. One that began before the text ahead of it is final waits a little, since a late
+ * correction there would push it along the line.
+ */
+function drawAll() {
+  const now = Date.now(), ps = [...phrases.values()];
+  for (const pane of panes) for (const kind of pane.kinds) {
+    ps.forEach((p, i) => {
+      const before = ps[i - 1];
+      if (!p.said[kind] && before && !(kind === 'o' ? before.c.text_final : before.c.done) && now - p.born < 1500) return;
+      const line = linesOf({ ...p.c, text: p.o.text, translation: p.t.text }, s.show).find(([, isT]) => (isT ? 't' : 'o') === kind);
+      if (!line?.[0]) return;
+      for (const q of ps.slice(0, i + 1)) if (!q.placed.has(pane)) put(pane, q);
+      const span = p.said[kind], e = span.parentNode;
+      if (!e) return; // has rolled away
+      e.classList.toggle('rtl', RTL.test(line[0]));
+      if (!write(span, line[0])) return;
+      if (p.doneAt) age(p);
+      settle(e, p.c.done);
+    });
+  }
+}
+
+/** A line once taken is kept while the phrase grows; if the final text is shorter, the gap closes slowly. */
+function settle(e, done) {
+  const kept = parseFloat(e.style.minHeight) || 0;
+  e.style.minHeight = '';
+  const own = e.offsetHeight;
+  e.style.minHeight = `${Math.max(kept, own)}px`;
+  if (kept > own && done) { e.offsetHeight; e.style.minHeight = `${own}px`; }
+}
+
+/** How long a finished phrase takes to become fully transparent, after `hold_seconds` in full view (ms). */
+const fadeTime = () => Math.max(4, s.overlay.hold_seconds) * 1000;
+/** A finished phrase grows more and more transparent by its age. */
+function age(p) {
+  for (const a of p.ageing ?? []) a.cancel();
+  p.ageing = [];
+  if (!p.doneAt || !s.overlay.hold_seconds) return;
+  const passed = Date.now() - p.doneAt;
+  for (const e of Object.values(p.said)) p.ageing.push(e.animate([{ opacity: 1 }, { opacity: 0 }], { delay: s.overlay.hold_seconds * 1000 - passed, duration: fadeTime(), fill: 'both', easing: 'ease-in-out' }));
 }
 
 /** Rolls each pane up just enough to show its last line; it never rolls back. */
 function fit() {
   let shown = false;
   for (const pane of panes) {
-    shown ||= pane.rows.size > 0;
+    shown ||= pane.blocks.length > 0;
+    // the upper part grows smoothly, so the lower one glides down
+    if (pane !== panes.at(-1)) pane.el.style.height = `${Math.min(pane.roll.offsetHeight, pane.size)}px`;
     if (!s.overlay.auto_scroll) continue;
     pane.shift = Math.max(pane.shift, pane.roll.offsetHeight - pane.size);
     pane.roll.style.transform = `translateY(${-pane.shift}px)`;
@@ -98,31 +209,50 @@ function fit() {
   hint.hidden = shown;
 }
 
-/** Takes out phrases that have rolled out of sight, without moving the rest. */
+/** Takes out text that has rolled out of sight, whole lines of it, without moving the rest. */
 function prune() {
   for (const pane of panes) {
-    let gone = 0;
-    for (const [id, row] of pane.rows) {
-      if (s.overlay.auto_scroll ? gone + row.offsetHeight > pane.shift - 200 : pane.rows.size <= 60) break;
-      gone += row.offsetHeight;
-      pane.rows.delete(id); row.remove();
+    if (pane.roll.getAnimations().length || pane.roll.querySelector('.ghost')) continue; // not in the middle of a movement
+    if (!s.overlay.auto_scroll) {
+      while (pane.blocks.length > 60) pane.blocks.shift().remove();
+      continue;
     }
-    if (!gone || !s.overlay.auto_scroll) continue;
+    const top = e => e.getBoundingClientRect().top, zero = top(pane.roll), limit = zero + pane.shift - 2 * pane.line, high = pane.roll.offsetHeight;
+    while (pane.blocks.length > 1 && top(pane.blocks[1]) <= limit) pane.blocks.shift().remove();
+    // a long paragraph loses its first lines: the next word begins a line anyway, so the rest keeps its places
+    const p = pane.kinds.length === 1 || s.show !== 'both' ? pane.blocks[0]?.querySelector('p') : null;
+    if (p) {
+      const words = [...p.querySelectorAll('i')], n = words.findIndex(e => top(e) > limit), out = new Set(n > 0 ? words.slice(0, n) : []);
+      if (out.size) {
+        for (const q of phrases.values()) for (const span of Object.values(q.said)) {
+          if (span.parentNode !== p || !q.c.done || !span.words) continue;
+          while (span.words.length && out.has(span.words[0].e)) { const x = span.words.shift(); x.e.remove(); x.gap.remove(); span.cut = (span.cut ?? 0) + 1; }
+          if (!span.words.length) span.remove();
+        }
+        p.style.transition = 'none';
+        p.style.minHeight = '';
+        p.style.minHeight = `${p.offsetHeight}px`;
+        p.offsetHeight;
+        p.style.transition = '';
+      }
+    }
+    const gone = high - pane.roll.offsetHeight;
+    if (!gone) continue;
     pane.shift -= gone;
     pane.roll.style.transition = 'none';
     pane.roll.style.transform = `translateY(${-pane.shift}px)`;
     pane.roll.offsetHeight; // applies the jump before the transition is back
     pane.roll.style.transition = '';
   }
-  for (const id of phrases.keys()) if (!panes.some(x => x.rows.has(id)) && phrases.get(id).c.done) phrases.delete(id);
+  for (const [id, p] of phrases) if (p.c.done && p.placed.size && !Object.values(p.said).some(e => e.isConnected)) phrases.delete(id);
 }
 
-/** After a pause everything fades out together; speech that starts meanwhile cancels it. */
+/** Everything fades out together, when the translation is stopped; speech that starts meanwhile cancels it. */
 let fading = null;
 function fade() {
   if (fading) return;
   list.classList.add('gone');
-  fading = setTimeout(clear, 750);
+  fading = setTimeout(clear, 1600);
 }
 function stay() {
   clearTimeout(fading);
@@ -133,21 +263,36 @@ function stay() {
 function clear() {
   stay();
   phrases.clear();
-  for (const pane of panes) { pane.rows.clear(); pane.roll.replaceChildren(); pane.shift = 0; }
+  for (const pane of panes) { pane.blocks = []; pane.last = null; pane.roll.replaceChildren(); pane.shift = 0; }
   fit();
+}
+
+function finish(p) {
+  if (p.doneAt) return;
+  p.doneAt = Date.now();
+  age(p);
 }
 
 function caption(c) {
   if (leaving) return;
   if (fading) stay();
   let p = phrases.get(c.id);
-  if (!p) phrases.set(c.id, p = { o: new Steady(), t: new Steady() });
+  if (!p) phrases.set(c.id, p = { o: new Steady(), t: new Steady(), said: {}, placed: new Set(), born: Date.now(), doneAt: 0 });
   p.c = c;
   p.o.feed(c.text, c.text_final);
   if (c.translation || c.done) p.t.feed(c.translation, c.done);
   lastWord = Date.now();
-  draw(p);
+  drawAll();
+  if (c.done) finish(p);
   fit();
+}
+
+function drop(id) {
+  const p = phrases.get(id);
+  if (!p) return;
+  phrases.delete(id);
+  for (const e of Object.values(p.said)) e.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 500, fill: 'forwards' }).onfinish = () => { e.remove(); if (!phrases.size) clear(); };
+  for (const pane of panes) if (pane.last === p) pane.last = [...phrases.values()].filter(q => q.placed.has(pane)).at(-1) ?? null;
 }
 
 function status() {
@@ -168,17 +313,21 @@ function status() {
 
 setInterval(() => {
   if (!s || !phrases.size) return;
-  // the text goes all at once, after a pause in the speech: never while someone is reading along
-  const open = [...phrases.values()].some(p => !p.c.done), hold = s.overlay.hold_seconds, quiet = (Date.now() - lastWord) / 1000;
-  if (state === 'stopped' ? quiet > Math.min(hold || 4, 4) : hold && quiet > hold + (open ? 20 : 0)) fade();
-  else prune();
-}, 500);
+  const now = Date.now(), hold = s.overlay.hold_seconds, quiet = (now - lastWord) / 1000;
+  if (state === 'stopped' && quiet > Math.min(hold || 4, 4)) return fade();
+  // a phrase nobody will finish any more ages like the others
+  if (hold && quiet > hold + 20) for (const p of phrases.values()) finish(p);
+  if (hold && [...phrases.values()].every(p => p.doneAt && now > p.doneAt + hold * 1000 + fadeTime())) return clear();
+  drawAll();
+  fit();
+  prune();
+}, 400);
 
 onCore(e => {
   switch (e.type) {
     case 'settings': return apply(e.settings);
     case 'caption': return e.hidden ? undefined : caption(e);
-    case 'drop': for (const x of panes) { x.rows.get(e.id)?.remove(); x.rows.delete(e.id); } phrases.delete(e.id); return panes.some(x => x.rows.size) ? fit() : clear();
+    case 'drop': return drop(e.id);
     case 'muted': muted = e.on; return status();
     case 'edit': editing = e.on; status(); return fit();
     case 'source': source = e.source; return status();
