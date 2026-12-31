@@ -29,6 +29,8 @@ pub struct Settings {
     pub hide_target: bool,
     /// A colour for each voice.
     pub speakers: bool,
+    /// Language of dictation; empty: the language translated into.
+    pub dictation_lang: String,
     /// "recognize", "translate" or "both": what the subtitles show.
     pub show: String,
     /// Fast: translate while the speaker talks; otherwise after each phrase.
@@ -145,6 +147,7 @@ impl Default for Settings {
             two_way: false,
             hide_target: true,
             speakers: false,
+            dictation_lang: String::new(),
             show: "both".into(),
             fast: true,
             context_phrases: 2,
@@ -236,6 +239,9 @@ impl Settings {
         }
         if c.lang(&self.target_lang).is_none() {
             self.target_lang = "ru".into();
+        }
+        if c.lang(&self.dictation_lang).is_none_or(|l| l.asr.is_none()) {
+            self.dictation_lang.clear();
         }
         self.auto_langs.retain(|l| c.lang(l).is_some_and(|l| l.asr.is_some()));
         self.context_phrases = self.context_phrases.min(4);

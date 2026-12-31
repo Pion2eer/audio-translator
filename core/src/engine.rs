@@ -886,7 +886,7 @@ impl Phrases {
     }
 }
 
-fn add(s: &mut String, w: &Word) {
+pub(crate) fn add(s: &mut String, w: &Word) {
     if !s.is_empty() && !w.join {
         s.push(' ');
     }

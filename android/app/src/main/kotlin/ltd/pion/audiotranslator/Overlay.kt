@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -70,6 +71,9 @@ class Overlay(private val app: Context) {
 
     fun setEmpty(on: Boolean, size: Int) { empty = on; ball = size; apply() }
 
+    /** Dictation has begun. */
+    fun buzz() { (grip ?: frame)?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+
     fun setEditing(on: Boolean) {
         editing = on
         // a page that is just being made asks for nothing: tell it once it has loaded
@@ -91,6 +95,8 @@ class Overlay(private val app: Context) {
     }
 
     private fun placeGrip() {
+        // stays under the finger, even when the first words come and the window itself takes touches again
+        if (grip?.holding == true) return
         if (ball <= 0 || !empty || editing || !look.getBoolean("auto_hide") || look.getBoolean("click_through")) return dropGrip()
         gripPlace.x = lp.x; gripPlace.y = lp.y; gripPlace.width = ball; gripPlace.height = ball
         val g = grip
@@ -114,8 +120,24 @@ class Overlay(private val app: Context) {
         private var startX = 0
         private var startY = 0
         private var dragging = false
+        var holding = false
+            private set
+        private val hold = Runnable { holding = true; page?.event("""{"type":"orb_hold"}""") }
 
         init { contentDescription = Core.t("Пауза или продолжение перевода", "Pause or resume the translation") }
+
+        private fun letGo() {
+            removeCallbacks(hold)
+            if (!holding) return
+            holding = false
+            page?.event("""{"type":"orb_release"}""")
+            Core.main.post(::apply)
+        }
+
+        override fun onDetachedFromWindow() {
+            letGo()
+            super.onDetachedFromWindow()
+        }
 
         override fun performClick(): Boolean {
             super.performClick()
@@ -125,9 +147,9 @@ class Overlay(private val app: Context) {
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; dragging = false }
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; dragging = false; holding = false; postDelayed(hold, 400) }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!look.getBoolean("locked") && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
+                    if (!look.getBoolean("locked") && !holding && !dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) { dragging = true; removeCallbacks(hold) }
                     if (dragging) {
                         lp.x = startX + (e.rawX - downX).toInt()
                         lp.y = startY + (e.rawY - downY).toInt()
@@ -135,8 +157,8 @@ class Overlay(private val app: Context) {
                         apply()
                     }
                 }
-                MotionEvent.ACTION_UP -> if (dragging) keepPlace() else performClick()
-                MotionEvent.ACTION_CANCEL -> if (dragging) keepPlace()
+                MotionEvent.ACTION_UP -> { val tap = !dragging && !holding; letGo(); if (dragging) keepPlace() else if (tap) performClick() }
+                MotionEvent.ACTION_CANCEL -> { letGo(); if (dragging) keepPlace() }
             }
             return true
         }
@@ -193,7 +215,7 @@ class Overlay(private val app: Context) {
         override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> down(e)
-                MotionEvent.ACTION_MOVE -> if (!look.getBoolean("locked") && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
+                MotionEvent.ACTION_MOVE -> if (!look.getBoolean("locked") && !Core.dictating && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
             }
             return dragging
         }

@@ -3,6 +3,7 @@
 mod audio;
 mod shell;
 mod speech;
+mod typing;
 
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -87,6 +88,7 @@ fn call(h: AppHandle, method: String, args: Option<Value>) -> Res {
         }
         "overlay_edit" => drop(h.emit("core", json!({"type": "edit", "on": on("on")}))),
         "mute" => c.capture.mute(&c.app.settings().audio.output_device, on("on"))?,
+        "dictate" if on("on") => c.capture.dictate(&c.app),
         "overlay_center" => shell::overlay_center(&h),
         "show_main" => shell::show_main(&h),
         "check_update" => return apart(&h, |h| shell::check_update(h, true)).map(|v| json!(v)),
@@ -134,6 +136,17 @@ fn on_event(h: &AppHandle, e: Value) {
             shell::refresh_tray(h);
         }
         "source" => shell::refresh_tray(h),
+        "dictation" if e["state"] == "text" => {
+            let (h, text) = (h.clone(), e["text"].as_str().unwrap_or_default().to_string());
+            std::thread::spawn(move || {
+                if !typing::enter(&text) {
+                    use tauri_plugin_clipboard_manager::ClipboardExt;
+                    log::warn!("the dictated text could not be typed: it is on the clipboard");
+                    let _ = h.clipboard().write_text(text);
+                    let _ = h.emit("core", json!({"type": "dictation", "state": "copied"}));
+                }
+            });
+        }
         "caption" if e["done"] == true => {
             if let Some(c) = h.try_state::<Ctx>() {
                 let s = c.app.settings();

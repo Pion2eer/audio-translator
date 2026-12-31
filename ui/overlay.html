@@ -25,6 +25,9 @@
   #bar button:hover { background: #17626a; }
   svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   #orb { position: absolute; left: 5px; top: 4px; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 1s ease-in-out, scale .25s ease-out; } #orb.on { opacity: 1; pointer-events: auto; cursor: pointer; } #orb.on:hover { scale: 1.08; } #orb.on:active { scale: .94; } #orb.on ~ #dot { display: none; }
+  #orb { touch-action: none; }
+  #say { position: absolute; left: calc(var(--ball, 0px) + 14px); top: 6px; max-width: calc(100% - var(--ball, 0px) - 50px); max-height: calc(100% - 28px); overflow: hidden; padding: 8px 12px; border-radius: 10px; background: #0c181bf2; color: #fff; font: 15px/1.35 "Segoe UI", system-ui, sans-serif; opacity: 0; translate: -8px 0; pointer-events: none; transition: opacity .3s ease-out, translate .3s ease-out; }
+  #say.on { opacity: 1; translate: 0 0; }
   #hint { font: 14px "Segoe UI", system-ui, sans-serif; color: #fff; text-shadow: 0 1px 3px #000; text-align: center; margin: auto; pointer-events: none; }
 </style>
 </head>
@@ -45,6 +48,7 @@
 </div>
 <canvas id="orb" role="button"></canvas>
 <div id="dot"></div>
+<div id="say" role="status"></div>
 <script type="module" src="overlay.js"></script>
 </body>
 </html>

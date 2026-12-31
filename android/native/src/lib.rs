@@ -67,6 +67,14 @@ pub extern "system" fn Java_ltd_pion_audiotranslator_Native_push(env: JNIEnv, _:
 }
 
 #[no_mangle]
+pub extern "system" fn Java_ltd_pion_audiotranslator_Native_dictate(env: JNIEnv, _: JClass, pcm: JFloatArray, n: jint) {
+    let mut v = vec![0f32; n.max(0) as usize];
+    if env.get_float_array_region(&pcm, 0, &mut v).is_ok() {
+        let _ = catch_unwind(AssertUnwindSafe(|| APP.get().map(|a| a.dictation.push(v))));
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_ltd_pion_audiotranslator_Native_sourceChanged(_: JNIEnv, _: JClass) {
     let _ = catch_unwind(AssertUnwindSafe(|| APP.get().map(|a| a.source_changed())));
 }

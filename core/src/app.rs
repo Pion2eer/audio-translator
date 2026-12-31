@@ -1,6 +1,7 @@
 //! The application without its windows: settings, models, history and the engine behind one object. The Windows and
 //! Android shells feed it sound, call its methods and show the events it reports.
 
+use crate::dictation::Dictation;
 use crate::engine::{self, Engine, Event};
 use crate::history::{Entry, History};
 use crate::settings::{self, Settings, AUTO};
@@ -26,6 +27,7 @@ pub struct App {
     pub history: Arc<History>,
     live: Mutex<Live>,
     run: Arc<AtomicI64>,
+    pub dictation: Arc<Dictation>,
     sink: Sink,
     me: OnceLock<std::sync::Weak<App>>,
 }
@@ -93,6 +95,7 @@ impl App {
             history: Arc::new(History::new(dir.join("history.jsonl"))),
             live: Mutex::new(Live { engine: None, paused: false, restarted: None }),
             run: Arc::default(),
+            dictation: Arc::default(),
             sink,
             me: OnceLock::new(),
         });
@@ -229,6 +232,20 @@ impl App {
         })
     }
 
+    /// `shared`: the translation is listening to the microphone already, so its sound is used. `false`: not yet, the
+    /// models are being fetched.
+    pub fn dictate(&self, shared: bool) -> bool {
+        match self.dictation.start(self.settings(), self.models.clone(), shared, self.sink.clone()) {
+            Ok(()) => true,
+            Err(files) => {
+                log::info!("dictation needs {files:?}");
+                self.models.download(&files);
+                (self.sink)(json!({"type": "dictation", "state": "models"}));
+                false
+            }
+        }
+    }
+
     pub fn stop(&self) {
         let e = {
             let mut live = lock(&self.live);
@@ -262,6 +279,7 @@ impl App {
 
     /// Mono 16 kHz sound from the shell's capture.
     pub fn push(&self, pcm: Vec<f32>) {
+        let pcm = self.dictation.divert(pcm);
         let mut live = lock(&self.live);
         if live.paused {
             return;
@@ -326,6 +344,8 @@ impl App {
             "stop" => self.stop(),
             "pause" => self.pause(on("on")),
             "swap" => self.swap_languages(),
+            "dictate" if on("on") => return Some(Ok(json!(self.dictate(on("shared"))))),
+            "dictate" => self.dictation.end(),
             "save_profile" => self.save_profile(text("name")),
             "delete_profile" => self.delete_profile(text("name")),
             "apply_profile" => return Some(Ok(json!(self.apply_profile(text("name"))))),

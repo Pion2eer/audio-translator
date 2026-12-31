@@ -50,6 +50,8 @@ object Core {
     @Volatile var source = Source(); private set
     @Volatile var devices = JSONArray(); private set
     @Volatile var update: String? = null; private set
+    /** The person holds the sphere and speaks, or has just let go. */
+    @Volatile var dictating = false; private set
     /** The page with the subtitle settings is open: the window stays in view. */
     @Volatile private var editing = false
     lateinit var voice: Voice
@@ -115,6 +117,9 @@ object Core {
             "overlay_empty" -> main.post { overlay.setEmpty(a.optBoolean("on"), a.optInt("ball")) }
             "overlay_edit" -> main.post { edit(a.optBoolean("on")) }
             "overlay_center" -> main.post { overlay.reset() }
+            "dictate" -> return dictate(a.optBoolean("on"))
+            "allow_typing" -> main.post { app.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            "app_info" -> main.post { app.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             "allow_overlay" -> main.post { app.startActivity(overlaySettings()) }
             "show_main" -> main.post { MainActivity.open(app) }
             "copy" -> main.post { app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Audio Translator", a.optString("text"))) }
@@ -131,6 +136,22 @@ object Core {
         return "null"
     }
 
+    private fun dictate(on: Boolean): String {
+        if (!on) return raw("dictate", """{"on":false}""")
+        if (dictating) return "true"
+        val shared = source.capturing && source.kind == "mic"
+        dictating = true
+        if (raw("dictate", """{"on":true,"shared":$shared}""") != "true") { dictating = false; return "false" }
+        main.post(overlay::buzz)
+        if (!shared) Dictaphone { dictating }.start()
+        return "true"
+    }
+
+    fun noMicrophone() {
+        send(JSONObject().put("type", "dictation").put("state", "no_mic"))
+        native("dictate", JSONObject().put("on", false))
+    }
+
     private fun save(name: String, mime: String, jsonText: String): String {
         val text = JSONArray("[$jsonText]").getString(0)
         return (MainActivity.current?.save(name, mime, text) ?: false).toString()
@@ -141,7 +162,7 @@ object Core {
         .put("devices", JSONObject().put("mics", devices).put("outputs", JSONArray()))
         .put("voices", JSONArray(voice.languages)).put("bad_hotkeys", JSONArray())
         .put("system_locale", Locale.getDefault().toLanguageTag()).put("update", update ?: JSONObject.NULL)
-        .put("overlay_denied", !Settings.canDrawOverlays(app)).toString()
+        .put("overlay_denied", !Settings.canDrawOverlays(app)).put("can_type", Typist.current != null).toString()
 
     // ---- events ----
 
@@ -168,10 +189,24 @@ object Core {
                 state = e.getString("state")
                 refresh()
             }
+            "dictation" -> {
+                val state = e.getString("state")
+                if (state != "listening" && state != "thinking") dictating = false
+                if (state == "text") enter(e.getString("text"))
+            }
             "caption" -> if (e.optBoolean("done") && running && settings.optBoolean("speak") && e.optString("translation").isNotEmpty())
                 voice.say(e.getString("translation"), e.getString("tgt"), settings.optDouble("speak_rate", 1.0).toFloat())
         }
     }
+
+    private fun enter(text: String) {
+        val typed = runCatching { Typist.current?.type(text) ?: false }.onFailure { warn("typing", it) }.getOrDefault(false)
+        if (typed) return
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Audio Translator", text))
+        send(JSONObject().put("type", "dictation").put("state", if (Typist.current == null) "copied" else "no_field"))
+    }
+
+    fun typingPermission() = send(JSONObject().put("type", "typing_permission").put("allowed", Typist.current != null))
 
     /** Brings the window, the notification and the tile in line with the state. */
     fun refresh() {

@@ -79,6 +79,28 @@ function colour(path, label) {
   const c = h('input', { type: 'color', ariaLabel: label, oninput: () => put(path, c.value) });
   return sync(c, () => { c.value = get(path); });
 }
+function install() {
+  S.updating = 0;
+  updates();
+  call('install_update').catch(e => { S.updating = null; updates(); fail(e); });
+}
+/** What there is to say about updates, wherever it is said. */
+function updates() { refreshLive(); main.querySelector('#update')?.replaceWith(updateRow()); }
+/** Looks for a new version and installs it, with the same button in the same place. */
+let looked = null;
+function updateRow() {
+  const has = S.update, busy = S.updating != null;
+  const e = has ? row(T(`Вышла версия ${has}`, `Version ${has} is out`), busy ? T(`Загружаю: ${S.updating}%`, `Downloading: ${S.updating}%`) : T('Программа обновится и откроется снова. Настройки и история останутся', 'The app updates and opens again. Settings and history stay'), !busy && btn(T('Обновить', 'Update'), install, '.main'))
+    : row(T(`Установлена версия ${S.version}`, `Version ${S.version} is installed`), looked, btn(T('Проверить обновления', 'Check for updates'), async e => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try { S.update = await call('check_update'); looked = T('Это последняя версия', 'This is the latest version'); } catch { looked = T('Не удалось проверить: сервер обновлений недоступен', 'Could not check: the update server is out of reach'); }
+      updates();
+    }));
+  e.id = 'update';
+  e.ariaLive = 'polite';
+  return e;
+}
 function langSelect(path, label, spoken) {
   return select(path, () => {
     const fit = langs.filter(l => !spoken || l.speech).sort((a, b) => langName(a).localeCompare(langName(b)));
@@ -184,7 +206,7 @@ function refreshLive() {
   if (!src.capturing) $('level').style.width = 0;
 
   const notes = [], d = S.downloads, mic = src.kind === 'mic';
-  if (S.update) notes.push(h('div.note', null, h('span', null, T(`Вышла версия ${S.update}`, `Version ${S.update} is out`), S.updating != null ? ` · ${S.updating}%` : ''), S.updating == null && btn(T('Обновить и перезапустить', 'Update and restart'), () => { S.updating = 0; refreshLive(); call('install_update').catch(e => { S.updating = null; refreshLive(); fail(e); }); }, '.main')));
+  if (S.update) notes.push(h('div.note', null, h('span', null, T(`Вышла версия ${S.update}`, `Version ${S.update} is out`), S.updating != null ? ` · ${S.updating}%` : ''), S.updating == null && btn(T('Обновить и перезапустить', 'Update and restart'), install, '.main')));
   if (d.error) notes.push(h('div.note.bad', null, h('span', null, { network: T('Модели не загрузились: нет связи с сервером. Проверьте интернет.', 'The models did not download: the server is out of reach. Check your internet connection.'), disk: T('Модели не сохранились: проверьте свободное место на диске.', 'The models could not be saved: check the free disk space.') }[d.error] ?? T('Загруженный файл повреждён.', 'The downloaded file is damaged.')), btn(T('Загрузить снова', 'Download again'), () => call('retry_downloads').catch(fail))));
   else if (d.queue.length) notes.push(downloadNote(d));
   if (S.overlay_denied && S.settings.overlay.visible) notes.push(h('div.note.warn', null, h('span', null, T('Чтобы субтитры были видны поверх других приложений, разрешите это в настройках Android.', 'To show subtitles over other apps, allow it in Android settings.')), btn(T('Разрешить', 'Allow'), () => call('allow_overlay'))));
@@ -273,7 +295,7 @@ function subsPage() {
     h('div.rows', null,
       toggle('overlay.visible', T('Показывать окно', 'Show the window')),
       showRow(), layoutRow(),
-      toggle('overlay.orb', T('Показывать сферу', 'Show the sphere'), T('Каждая частота звука двигает своё место: низкие внизу, высокие вверху. Бирюзовая: слушает, розово-фиолетовая: переводит, янтарная: пауза, красная: нет звука, серая: выключено. ' + (android ? 'За неё можно перетащить окно, касание ставит перевод на паузу' : 'За неё можно перетащить окно, щелчок включает и выключает перевод'), 'Every frequency moves its own place: low ones below, high ones above. Teal: listening, pink and violet: translating, amber: paused, red: no sound, grey: off. ' + (android ? 'Drag the window by it; a tap pauses the translation' : 'Drag the window by it; a click starts and stops the translation'))),
+      toggle('overlay.orb', T('Показывать сферу', 'Show the sphere'), T('Каждая частота звука двигает своё место: низкие внизу, высокие вверху. Бирюзовая: слушает, розово-фиолетовая: переводит, янтарная: пауза, красная: нет звука, серая: выключено. ' + (android ? 'За неё можно перетащить окно, касание ставит перевод на паузу, удержание начинает диктовку' : 'За неё можно перетащить окно, щелчок включает и выключает перевод, удержание начинает диктовку'), 'Every frequency moves its own place: low ones below, high ones above. Teal: listening, pink and violet: translating, amber: paused, red: no sound, grey: off. ' + (android ? 'Drag the window by it; a tap pauses the translation, holding it dictates' : 'Drag the window by it; a click starts and stops the translation, holding it dictates'))),
       range('overlay.orb_size', T('Размер сферы', 'Size of the sphere'), 24, 160),
       row(T('Цвет второго собеседника', 'Colour of the other speaker'), T('Для двустороннего перевода: тот, кто говорит на языке перевода', 'Two-way conversation: the one who speaks the target language'), colour('overlay.other_color', T('Цвет второго собеседника', 'Colour of the other speaker'))),
       row(T('Цвет фона', 'Background'), null, colour('overlay.background', T('Цвет фона', 'Background'))),
@@ -427,6 +449,11 @@ function setPage() {
       toggle('audio.fallback_to_mic', T('Самому переходить на микрофон', 'Switch to the microphone by itself'), T('Если захватить звук не удаётся. С наушниками не поможет: микрофон должен слышать динамики', 'If the sound can\'t be captured. No help with headphones: the microphone has to hear the speakers'))),
     h('h2', null, T('Автоматическое определение языка', 'Automatic language detection')), auto,
     h('h2', null, T('Словарь', 'Dictionary')), h('p.soft', null, T('Имена, термины и названия: их проще расслышать, и они переводятся так, как вы укажете. Слово подставляется как есть, без склонения.', 'Names and terms: easier to recognize, and translated the way you say. The word is put in as it is, without endings.')), dict,
+    h('h2', null, T('Диктовка', 'Dictation')),
+    h('p.soft', null, android ? T('Пока идёт перевод или пауза, удерживайте сферу и говорите. Когда отпустите, сказанное появится в поле, где стоит курсор, в любом приложении. Без перевода.', 'While translating or paused, hold the sphere and speak. When you let go, the words appear in the field you are typing in, in any app. Not translated.') : T('Удерживайте сферу левой кнопкой мыши и говорите. Когда отпустите, сказанное появится там, где стоит курсор, в любой программе. Без перевода.', 'Hold the sphere with the left mouse button and speak. When you let go, the words appear where the cursor is, in any program. Not translated.')),
+    h('div.rows', null,
+      row(T('Язык диктовки', 'Dictation language'), null, select('dictation_lang', () => [h('option', { value: '' }, T(`Как язык перевода (${nameOf(S.settings.target_lang)})`, `Same as the translation (${nameOf(S.settings.target_lang)})`)), ...langs.filter(l => l.speech).sort((a, b) => langName(a).localeCompare(langName(b))).map(l => h('option', { value: l.code }, langName(l)))], T('Язык диктовки', 'Dictation language'))),
+      android && row(T('Вставлять текст в другие приложения', 'Type into other apps'), S.can_type ? T('Разрешено', 'Allowed') : T('Откройте настройки, найдите Audio Translator в списке служб или установленных приложений и включите. Если переключатель серый: «О приложении», меню с тремя точками, «Разрешить ограниченные настройки». Без разрешения текст просто копируется', 'Open the settings, find Audio Translator among the services or installed apps and turn it on. If the switch is grey: App info, the three dots, Allow restricted settings. Without this the text is only copied'), !S.can_type && btn(T('Открыть настройки', 'Open settings'), () => call('allow_typing').catch(fail)), !S.can_type && btn(T('О приложении', 'App info'), () => call('app_info').catch(fail)))),
     h('h2', null, T('Озвучивание', 'Reading aloud')),
     h('div.rows', null, toggle('speak', T('Озвучивать перевод', 'Read translations aloud'), T('Собственный голос приложение не распознаёт повторно', 'The app does not recognize its own voice')), row(T('Скорость', 'Speed'), null, select('speak_rate', () => [0.75, 1, 1.25, 1.5, 1.75].map(v => h('option', { value: v }, `×${v}`)), T('Скорость', 'Speed')))),
     h('h2', null, T('Профили', 'Profiles')),
@@ -436,8 +463,8 @@ function setPage() {
     !android && h('div.rows', null, Object.keys(keyNames).map(key)),
     h('h2', null, T('Обновления и помощь', 'Updates and help')),
     h('div.rows', null,
-      toggle('check_updates', T('Проверять обновления', 'Check for updates'), T(`Установлена версия ${S.version}. Обновления берутся с GitHub`, `Version ${S.version} is installed. Updates come from GitHub`)),
-      row(T('Проверить сейчас', 'Check now'), null, btn(T('Проверить', 'Check'), async e => { const b = e.currentTarget; b.disabled = true; try { const v = await call('check_update'); toast(v ? T(`Есть версия ${v}: обновите на странице «Перевод»`, `Version ${v} is out: update on the Translate page`) : T('У вас последняя версия', 'You have the latest version')); } catch { toast(T('Не удалось проверить: сервер обновлений недоступен', 'Could not check: the update server is out of reach')); } b.disabled = false; })),
+      toggle('check_updates', T('Проверять обновления автоматически', 'Check for updates automatically'), T('Раз в несколько часов. Обновления берутся с GitHub', 'Every few hours. Updates come from GitHub')),
+      updateRow(),
       row(T('Журнал работы', 'Log files'), T('События и ошибки без текста разговоров. Пригодится, если что-то сломалось', 'Events and errors, without what was said. Useful when something breaks'), !android && btn(T('Открыть папку', 'Open folder'), () => call('open_logs').catch(fail)), btn(T('Сохранить одним файлом', 'Save as one file'), () => call('save_logs').then(ok => ok && toast(T('Файл сохранён', 'File saved'))).catch(fail))),
       toggle('verbose_log', T('Подробный журнал', 'Detailed log'))),
     h('h2', null, T('Данные', 'Data')),
@@ -480,7 +507,7 @@ onCore(e => {
     case 'downloads': return onDownloads(e.status);
     case 'need': if (!S.settings.auto_download) { needs = e; refreshLive(); } return;
     case 'muted': S.muted = e.on; return refreshLive();
-    case 'level': { if (e.rms > 1e-6) lastSound = Date.now(); const l = document.getElementById('level'); if (l) l.style.width = `${Math.min(100, Math.max(0, 100 + 28 * Math.log10(e.rms + 1e-5)))}%`; return; }
+    case 'level': { if (e.dictation) return; if (e.rms > 1e-6) lastSound = Date.now(); const l = document.getElementById('level'); if (l) l.style.width = `${Math.min(100, Math.max(0, 100 + 28 * Math.log10(e.rms + 1e-5)))}%`; return; }
     case 'caption': {
       if (e.hidden) return;
       const old = script.get(e.id);
@@ -497,8 +524,9 @@ onCore(e => {
     case 'hotkeys': S.bad_hotkeys = e.bad; return syncAll();
     case 'voices': S.voices = e.voices; return page === 'live' ? render() : undefined;
     case 'overlay_permission': S.overlay_denied = e.denied; return refreshLive();
-    case 'update': S.update = e.version; return refreshLive();
-    case 'update_progress': S.updating = e.percent; return refreshLive();
+    case 'update': S.update = e.version; return updates();
+    case 'update_progress': S.updating = e.percent; return updates();
+    case 'typing_permission': S.can_type = e.allowed; return page === 'set' ? render() : undefined;
   }
 });
 /** Android's back button: false when there is nowhere to go back to. */

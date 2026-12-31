@@ -8,4 +8,5 @@ pub mod engine;
 pub mod meter;
 pub mod translate;
 pub mod voices;
+pub mod dictation;
 pub mod app;

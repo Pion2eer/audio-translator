@@ -54,7 +54,7 @@ function layout() {
   ball = o.orb && orb.works ? Math.max(24, Math.min(o.orb_size, innerHeight - 8)) : 0;
   if (ball) orb.resize(ball);
   box.classList.toggle('ball', ball > 0);
-  box.style.setProperty('--ball', `${ball}px`);
+  document.body.style.setProperty('--ball', `${ball}px`);
   box.style.paddingLeft = ball ? `${ball + 12}px` : '';
   if (ball && o.align === 'center') box.style.paddingRight = `${ball + 12}px`; else box.style.paddingRight = '';
   let room = box.clientHeight - 16, lines = o.max_lines;
@@ -371,13 +371,16 @@ setInterval(() => {
 
 onCore(e => {
   orb.event(e);
-  if (e.type === 'level' && e.rms > .002) lastSound = Date.now();
+  if (e.type === 'level' && !e.dictation && e.rms > .002) lastSound = Date.now();
   switch (e.type) {
     case 'settings': return apply(e.settings);
     case 'caption': return e.hidden ? undefined : caption(e);
     case 'drop': return drop(e.id);
     case 'speaker': return speaker(e);
     case 'orb_tap': return toggle();
+    case 'orb_hold': return hold();
+    case 'orb_release': return release();
+    case 'dictation': return dictation(e);
     case 'muted': muted = e.on; return status();
     case 'edit': editing = e.on; status(); return fit();
     case 'source': source = e.source; return status();
@@ -401,12 +404,43 @@ const drag = () => { if (s && !s.overlay.locked) window.__TAURI__.window.getCurr
 document.addEventListener('mousedown', e => {
   if (!android && e.button === 0 && !e.target.closest('button, #orb')) drag();
 });
-// pressed and moved: the window goes along; pressed and let go: the switch
-let press = null;
+/** Held down: what is said goes into the field the person is typing in, until they let go. */
+let held = null, sayTimer, noMic = false;
+function hold() { held ??= call('dictate', { on: true }).catch(() => dictation({ state: 'error' })); }
+function release() {
+  // in this order, however quick the finger is
+  held?.then(() => call('dictate', { on: false }));
+  held = null;
+}
+function dictation({ state, text }) {
+  if ((state === 'nothing' || state === 'silent') && noMic) return;
+  noMic = state === 'no_mic';
+  const say = $('say');
+  say.textContent = {
+    listening: T('Говорите, пока держите сферу', 'Speak while you hold the sphere'),
+    thinking: T('Записываю…', 'Writing it down…'),
+    text,
+    nothing: T('Ничего не расслышал', 'Heard nothing'),
+    silent: T('Микрофон не даёт звука. Проверьте, подключён ли он', 'The microphone gives no sound. Check that it is connected'),
+    models: T('Загружаю модель для диктовки. Попробуйте ещё раз через минуту', 'Downloading the model for dictation. Try again in a minute'),
+    no_mic: T('Микрофон не открывается', 'The microphone can\'t be opened'),
+    copied: android ? T('Текст скопирован. Чтобы он вставлялся сам, дайте разрешение: приложение, «Настройки», «Диктовка»', 'The text is copied. To have it typed for you, allow that in the app: Settings, Dictation') : T('Вставить не удалось, текст скопирован', 'Could not type it, the text is copied'),
+    no_field: T('Нет активного поля для ввода, текст скопирован', 'No field to type in, the text is copied'),
+    error: T('Диктовка не удалась', 'Dictation failed'),
+  }[state];
+  say.classList.add('on');
+  clearTimeout(sayTimer);
+  if (state !== 'listening' && state !== 'thinking') sayTimer = setTimeout(() => say.classList.remove('on'), state === 'text' ? 2500 : 5000);
+}
+
+// pressed and moved: the window goes along; pressed and let go: the switch; pressed and held: dictation
+let press = null, holdTimer;
 $('orb').addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   press = [e.screenX, e.screenY];
   $('orb').setPointerCapture(e.pointerId);
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => { if (press) { press = null; hold(); } }, 400);
 });
 $('orb').addEventListener('pointermove', e => {
   if (!press || android || Math.hypot(e.screenX - press[0], e.screenY - press[1]) < 5) return;
@@ -414,8 +448,8 @@ $('orb').addEventListener('pointermove', e => {
   $('orb').releasePointerCapture(e.pointerId);
   drag();
 });
-$('orb').addEventListener('pointerup', () => { if (press) toggle(); press = null; });
-$('orb').addEventListener('pointercancel', () => { press = null; });
+$('orb').addEventListener('pointerup', () => { if (press) toggle(); press = null; release(); });
+for (const e of ['pointercancel', 'lostpointercapture']) $('orb').addEventListener(e, () => { press = null; release(); });
 // a finger can't hover: a tap shows the buttons for a while
 let barTimer;
 box.addEventListener('click', () => {

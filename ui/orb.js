@@ -10,10 +10,11 @@ const LOOKS = {
   translate: [[1, .5, .84], [.5, .26, 1], .85],
   paused: [[1, .76, .36], [.62, .38, .12], .22],
   problem: [[1, .42, .34], [.68, .06, .12], .6],
+  dictate: [[.62, 1, .45], [.06, .6, .28], .85],
 };
 export const moodName = m => ({
   off: T('Выключено', 'Off'), loading: T('Загружаются модели', 'Loading models'), listen: T('Слушаю, пока тихо', 'Listening, all quiet'),
-  hear: T('Слышу звук', 'Hearing sound'), translate: T('Перевожу', 'Translating'), paused: T('Пауза', 'Paused'), problem: T('Нет звука', 'No sound'),
+  hear: T('Слышу звук', 'Hearing sound'), translate: T('Перевожу', 'Translating'), paused: T('Пауза', 'Paused'), problem: T('Нет звука', 'No sound'), dictate: T('Диктовка', 'Dictation'),
 })[m];
 
 const VERT = 'attribute vec2 p; varying vec2 u; void main() { u = p; gl_Position = vec4(p, 0., 1.); }';
@@ -64,6 +65,7 @@ void main() {
 
 export class Orb {
   state = 'stopped'; source = {}; show = 'both'; mood = 'off'; onmood = null;
+  dictating = false;
   /** Phrases on their way: id -> when it last changed. */
   #open = new Map();
   #until = 0; #heard = 0; #loud = 0; #bands = new Float32Array(16); #shape = new Float32Array(16); #lastLevel = 0; #size = 0;
@@ -94,7 +96,9 @@ export class Orb {
     else if (e.type === 'source') this.source = e.source;
     else if (e.type === 'settings') this.show = e.settings.show;
     else if (e.type === 'drop') this.#open.delete(e.id);
+    else if (e.type === 'dictation') { this.dictating = e.state === 'listening' || e.state === 'thinking'; this.#bands.fill(0); }
     else if (e.type === 'level') {
+      if (!!e.dictation !== this.dictating) return;
       this.#loud = Math.min(1, Math.max(0, (20 * Math.log10(e.rms + 1e-6) + 58) / 46));
       this.#lastLevel = now;
       if (e.bands) this.#bands.set(e.bands.map(v => v / 100));
@@ -108,7 +112,7 @@ export class Orb {
   #judge() {
     const now = performance.now();
     for (const [id, at] of this.#open) if (now - at > 6000) this.#open.delete(id);
-    const m = this.state === 'stopped' ? 'off' : this.state === 'loading' ? 'loading' : this.state === 'paused' ? 'paused'
+    const m = this.dictating ? 'dictate' : this.state === 'stopped' ? 'off' : this.state === 'loading' ? 'loading' : this.state === 'paused' ? 'paused'
       : this.source.problem ? 'problem' : this.show !== 'recognize' && (this.#open.size || now < this.#until) ? 'translate'
       : now - this.#heard < 600 ? 'hear' : 'listen';
     if (m !== this.mood) { this.mood = m; this.onmood?.(m); }

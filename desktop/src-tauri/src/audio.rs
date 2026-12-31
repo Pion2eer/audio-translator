@@ -164,6 +164,25 @@ impl Capture {
         }
     }
 
+    /// Writes down what the person says into the microphone until `App::dictation` ends.
+    pub fn dictate(&self, app: &Arc<App>) {
+        if app.dictation.on() {
+            return;
+        }
+        let shared = { let s = self.source.lock().unwrap(); s.capturing && s.kind == "mic" };
+        if !app.dictate(shared) || shared {
+            return;
+        }
+        let (app, emit) = (app.clone(), self.emit.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = microphone(&app) {
+                log::error!(target: "translator::audio", "dictation: no microphone: {e}");
+                emit(json!({"type": "dictation", "state": "no_mic"}));
+                app.dictation.end();
+            }
+        });
+    }
+
     fn want(&self, s: &Settings, fallback: bool, no_exclude: bool) -> Want {
         let mic = s.audio.source == "mic" || fallback;
         Want { mic, device: if mic { s.audio.mic_device.clone() } else { s.audio.output_device.clone() }, exclude_self: (s.speak || self.muted.load(Ordering::Relaxed)) && !mic && !no_exclude }
@@ -305,6 +324,22 @@ impl Capture {
             }
         }
     }
+}
+
+fn microphone(app: &App) -> Result<(), wasapi::WasapiError> {
+    init_com();
+    let o = open(&DeviceEnumerator::new()?, &Want { mic: true, device: app.settings().audio.mic_device, exclude_self: false })?;
+    let mut bytes = VecDeque::new();
+    while app.dictation.on() {
+        std::thread::sleep(Duration::from_millis(15));
+        read(&o.capture, &mut bytes)?;
+        let raw: Vec<u8> = bytes.drain(..bytes.len() / 4 * 4).collect();
+        if !raw.is_empty() {
+            app.dictation.push(raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect());
+        }
+    }
+    let _ = o.client.stop_stream();
+    Ok(())
 }
 
 /// The volume control and the id of an output device: the given one or, when it is empty or gone, the default one.
