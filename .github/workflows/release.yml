@@ -1,0 +1,18 @@
+# tools/publish.sh pushes the finished, already signed files to the branch "release"; this makes a release of them.
+# Nothing is built here and no keys are needed.
+name: release
+on:
+  push:
+    branches: [release]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version files/latest.json)"
+          gh release create "$tag" files/* --target "$(cat source)" --title "Audio Translator ${tag#v}" --notes-file notes.md
