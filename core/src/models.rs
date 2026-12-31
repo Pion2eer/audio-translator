@@ -449,14 +449,15 @@ impl Store {
     }
 }
 
-/// Unpacks a downloaded .gz, checking both it and the result, and puts the result in place only if they are right.
+/// Unpacks a downloaded .gz (or takes a file that isn't packed), checking both it and the result, and puts the result in place only if they are right.
 fn unpack(part: &Path, to: &Path, m: &ModelFile) -> Result<(), Fail> {
     let disk = |e: std::io::Error| Fail::Disk(e.to_string());
     if hash_file(part).map_err(disk)? != m.sha256 {
         return Err(Fail::Damaged("checksum of the download".into()));
     }
     let tmp = to.with_extension("new");
-    let mut gz = flate2::read::GzDecoder::new(std::io::BufReader::new(File::open(part).map_err(disk)?));
+    let file = std::io::BufReader::new(File::open(part).map_err(disk)?);
+    let mut gz: Box<dyn Read> = if m.sha256 == m.raw_sha256 { Box::new(file) } else { Box::new(flate2::read::GzDecoder::new(file)) };
     let mut out = File::create(&tmp).map_err(disk)?;
     let (mut h, mut n, mut buf) = (Sha256::new(), 0u64, vec![0u8; 256 * 1024]);
     loop {

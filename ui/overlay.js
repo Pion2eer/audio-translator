@@ -14,7 +14,9 @@ const FOLD = 10000;
 /** A pause this long (ms) starts a new line; shorter ones don't break the text. */
 const LONG_PAUSE = 2000;
 const EASE = 'cubic-bezier(.3, 0, .2, 1)';
-let muted = false, leaving = false, emptySent = null, editing = false;
+let muted = false, leaving = false, emptySent = null, editing = false, ball = 0;
+/** id -> the number of its voice, also for phrases not on the screen yet */
+const voices = new Map();
 
 function apply(settings) {
   s = settings;
@@ -49,7 +51,7 @@ function layout() {
   }
   for (const pane of panes) for (const e of pane.roll.querySelectorAll('p')) e.style.minHeight = '';
   const lineOf = k => o[k === 'o' ? 'original' : 'translation'].size * 1.28;
-  const ball = o.orb && orb.works ? Math.max(24, Math.min(o.orb_size, innerHeight - 8)) : 0;
+  ball = o.orb && orb.works ? Math.max(24, Math.min(o.orb_size, innerHeight - 8)) : 0;
   if (ball) orb.resize(ball);
   box.classList.toggle('ball', ball > 0);
   box.style.setProperty('--ball', `${ball}px`);
@@ -84,6 +86,7 @@ function ghost(e, [x, y], opacity) {
   g.style.left = `${x - r.left}px`; g.style.top = `${y - r.top}px`;
   q.className = p.classList.contains('t') ? 't' : 'o';
   q.textContent = e.textContent;
+  if (e.parentNode.dataset.voice) q.dataset.voice = e.parentNode.dataset.voice;
   g.append(q); roll.append(g);
   g.animate([{ opacity }, { opacity: 0 }], { duration: 500, easing: 'ease-in-out', fill: 'forwards' }).onfinish = () => g.remove();
 }
@@ -155,6 +158,7 @@ function put(pane, p) {
     let e = b.querySelector('.' + k);
     if (!e) { e = document.createElement('p'); e.className = k; e.dir = 'auto'; b.append(e); }
     p.said[k] = e.appendChild(document.createElement('span'));
+    if (voices.has(p.c.id)) p.said[k].dataset.voice = voices.get(p.c.id);
   }
 }
 
@@ -222,7 +226,9 @@ function fit() {
   }
   const empty = folded || (!shown && !editing && !leaving);
   box.classList.toggle('empty', empty);
-  if (empty !== emptySent) { emptySent = empty; call('overlay_empty', { on: empty }); }
+  // the sphere (at the upper left, this many pixels of the screen) takes the mouse even when the rest lets it through
+  const grip = ball ? Math.ceil((ball + 5) * devicePixelRatio) : 0, sent = `${empty} ${grip}`;
+  if (sent !== emptySent) { emptySent = sent; call('overlay_empty', { on: empty, ball: grip }); }
   hint.hidden = shown;
 }
 
@@ -318,6 +324,12 @@ function caption(c) {
   fit();
 }
 
+function speaker({ id, voice }) {
+  voices.set(id, voice);
+  if (voices.size > 200) voices.delete(voices.keys().next().value);
+  for (const e of Object.values(phrases.get(id)?.said ?? {})) e.dataset.voice = voice;
+}
+
 function drop(id) {
   const p = phrases.get(id);
   if (!p) return;
@@ -333,7 +345,8 @@ function status() {
   m.title = m.ariaLabel = muted ? T('Включить звук', 'Turn the sound on') : T('Выключить звук, субтитры останутся', 'Turn the sound off, keep the subtitles');
   const problem = source.problem && state !== 'stopped';
   dot.className = state === 'stopped' ? '' : paused ? 'paused' : problem ? 'problem' : 'on';
-  $('orb').classList.toggle('on', !!s?.overlay.orb && orb.works && state !== 'stopped');
+  $('orb').classList.toggle('on', !!s?.overlay.orb && orb.works);
+  $('orb').ariaLabel = $('orb').title = state === 'stopped' ? T('Включить перевод', 'Start translating') : paused ? T('Продолжить перевод', 'Resume') : android ? T('Приостановить перевод', 'Pause') : T('Выключить перевод', 'Stop translating');
   const key = s?.hotkeys?.overlay;
   hint.textContent = leaving ? android ? T('Субтитры скрыты. Вернуть их можно в приложении', 'Subtitles are hidden. Show them again in the app') : T(`Субтитры скрыты. Вернуть: ${key ? key + ' или ' : ''}значок у часов`, `Subtitles are hidden. To get them back: ${key ? key + ' or ' : ''}the icon by the clock`)
     : editing ? T('Здесь будут субтитры. Окно можно передвинуть и растянуть', 'Subtitles will appear here. Move or resize the window')
@@ -363,19 +376,46 @@ onCore(e => {
     case 'settings': return apply(e.settings);
     case 'caption': return e.hidden ? undefined : caption(e);
     case 'drop': return drop(e.id);
+    case 'speaker': return speaker(e);
+    case 'orb_tap': return toggle();
     case 'muted': muted = e.on; return status();
     case 'edit': editing = e.on; status(); return fit();
     case 'source': source = e.source; return status();
     case 'state':
       state = e.state; paused = state === 'paused';
-      if (state === 'stopped') lastWord = Date.now();
+      if (state === 'stopped') { lastWord = Date.now(); voices.clear(); }
       return status();
   }
 });
 
+/** The sphere is the switch. On a phone the window goes away with the translation, so there it only pauses. */
+let toggled = 0;
+function toggle() {
+  if (Date.now() - toggled < 600) return; // a double click is one click
+  toggled = Date.now();
+  if (state === 'stopped') call('start');
+  else if (paused || android) call('pause', { on: !paused });
+  else call('stop');
+}
+const drag = () => { if (s && !s.overlay.locked) window.__TAURI__.window.getCurrentWindow().startDragging(); };
 document.addEventListener('mousedown', e => {
-  if (!android && e.button === 0 && !e.target.closest('button') && s && !s.overlay.locked) window.__TAURI__.window.getCurrentWindow().startDragging();
+  if (!android && e.button === 0 && !e.target.closest('button, #orb')) drag();
 });
+// pressed and moved: the window goes along; pressed and let go: the switch
+let press = null;
+$('orb').addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  press = [e.screenX, e.screenY];
+  $('orb').setPointerCapture(e.pointerId);
+});
+$('orb').addEventListener('pointermove', e => {
+  if (!press || android || Math.hypot(e.screenX - press[0], e.screenY - press[1]) < 5) return;
+  press = null;
+  $('orb').releasePointerCapture(e.pointerId);
+  drag();
+});
+$('orb').addEventListener('pointerup', () => { if (press) toggle(); press = null; });
+$('orb').addEventListener('pointercancel', () => { press = null; });
 // a finger can't hover: a tap shows the buttons for a while
 let barTimer;
 box.addEventListener('click', () => {

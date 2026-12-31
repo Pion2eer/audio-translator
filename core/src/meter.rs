@@ -55,10 +55,21 @@ impl Meter {
 
 /// Power at each frequency; a full-scale sine sums to 1.
 fn spectrum(x: &[f32; N]) -> [f32; N / 2] {
-    let (mut re, mut im) = ([0f32; N], [0f32; N]);
+    let mut re = std::array::from_fn(|i| x[i] * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()));
+    let mut im = [0f32; N];
+    fft(&mut re, &mut im);
+    let scale = 4.0 / (N as f32 * N as f32) * 8.0 / 3.0;
+    std::array::from_fn(|i| (re[i] * re[i] + im[i] * im[i]) * scale)
+}
+
+/// Fourier transform in place; `N` is a power of two.
+pub fn fft<const N: usize>(re: &mut [f32; N], im: &mut [f32; N]) {
     for i in 0..N {
-        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos();
-        re[i.reverse_bits() >> (usize::BITS - N.trailing_zeros())] = x[i] * w;
+        let j = i.reverse_bits() >> (usize::BITS - N.trailing_zeros());
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
     }
     let mut len = 2;
     while len <= N {
@@ -74,8 +85,6 @@ fn spectrum(x: &[f32; N]) -> [f32; N / 2] {
         }
         len *= 2;
     }
-    let scale = 4.0 / (N as f32 * N as f32) * 8.0 / 3.0;
-    std::array::from_fn(|i| (re[i] * re[i] + im[i] * im[i]) * scale)
 }
 
 #[cfg(test)]

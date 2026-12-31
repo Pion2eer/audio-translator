@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
@@ -24,9 +25,16 @@ class Overlay(private val app: Context) {
     private var frame: Frame? = null
     private var page: Page? = null
     private var empty = true
+    /** The sphere's square at the upper left, pixels. While the window lets touches through, [grip] lies on it and takes them. */
+    private var ball = 0
+    private var grip: Grip? = null
     private var editing = false
     private var look = JSONObject()
     private val lp = LayoutParams(0, 0, LayoutParams.TYPE_APPLICATION_OVERLAY, 0, PixelFormat.TRANSLUCENT).apply {
+        gravity = Gravity.TOP or Gravity.START
+        title = "Audio Translator"
+    }
+    private val gripPlace = LayoutParams(0, 0, LayoutParams.TYPE_APPLICATION_OVERLAY, LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply {
         gravity = Gravity.TOP or Gravity.START
         title = "Audio Translator"
     }
@@ -52,6 +60,7 @@ class Overlay(private val app: Context) {
     }
 
     private fun hide() {
+        dropGrip()
         val f = frame ?: return
         frame = null
         page?.close()
@@ -59,7 +68,7 @@ class Overlay(private val app: Context) {
         if (f.isAttachedToWindow) runCatching { wm.removeViewImmediate(f) }
     }
 
-    fun setEmpty(on: Boolean) { empty = on; apply() }
+    fun setEmpty(on: Boolean, size: Int) { empty = on; ball = size; apply() }
 
     fun setEditing(on: Boolean) {
         editing = on
@@ -78,6 +87,59 @@ class Overlay(private val app: Context) {
         val f = frame ?: return
         touch()
         if (f.isAttachedToWindow) runCatching { wm.updateViewLayout(f, lp) }.onFailure { warn("subtitle window", it) }
+        placeGrip()
+    }
+
+    private fun placeGrip() {
+        if (ball <= 0 || !empty || editing || !look.getBoolean("auto_hide") || look.getBoolean("click_through")) return dropGrip()
+        gripPlace.x = lp.x; gripPlace.y = lp.y; gripPlace.width = ball; gripPlace.height = ball
+        val g = grip
+        if (g != null) runCatching { wm.updateViewLayout(g, gripPlace) }.onFailure { warn("sphere", it) }
+        else grip = Grip().also { n -> runCatching { wm.addView(n, gripPlace) }.onFailure { warn("sphere", it); grip = null } }
+    }
+
+    private fun dropGrip() {
+        val g = grip ?: return
+        grip = null
+        runCatching { wm.removeViewImmediate(g) }
+    }
+
+    private fun keepPlace() = app.prefs().edit().putString(side(), "${lp.x},${lp.y},${lp.width},${lp.height}").apply()
+
+    /** Dragging it moves the subtitle window under it; a tap is a tap on the sphere. */
+    private inner class Grip : View(app) {
+        private val slop = ViewConfiguration.get(app).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var startX = 0
+        private var startY = 0
+        private var dragging = false
+
+        init { contentDescription = Core.t("Пауза или продолжение перевода", "Pause or resume the translation") }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            page?.event("""{"type":"orb_tap"}""")
+            return true
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; dragging = false }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!look.getBoolean("locked") && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
+                    if (dragging) {
+                        lp.x = startX + (e.rawX - downX).toInt()
+                        lp.y = startY + (e.rawY - downY).toInt()
+                        keepOnScreen(screen())
+                        apply()
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (dragging) keepPlace() else performClick()
+                MotionEvent.ACTION_CANCEL -> if (dragging) keepPlace()
+            }
+            return true
+        }
     }
 
     // ---- place and size ----
@@ -148,7 +210,7 @@ class Overlay(private val app: Context) {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
                     dragging = false
-                    app.prefs().edit().putString(side(), "${lp.x},${lp.y},${lp.width},${lp.height}").apply()
+                    keepPlace()
                 }
             }
             return true

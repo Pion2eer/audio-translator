@@ -65,6 +65,9 @@ pub fn required(s: &Settings) -> Vec<String> {
             v.extend([catalog::MT_CORE.into(), format!("{}.ttpack", t.base), format!("{}_out.ttpack", t.base)]);
         }
     }
+    if s.speakers {
+        v.push(catalog::VOICE.into());
+    }
     v.sort();
     v.dedup();
     v

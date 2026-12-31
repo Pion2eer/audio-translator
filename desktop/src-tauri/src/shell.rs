@@ -2,7 +2,7 @@
 
 use crate::Ctx;
 use serde_json::json;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -86,8 +86,40 @@ pub fn overlay_center(h: &AppHandle) {
 pub fn overlay_clicks(h: &AppHandle) {
     let (Some(w), Some(c)) = (h.get_webview_window("overlay"), h.try_state::<Ctx>()) else { return };
     let o = c.app.settings().overlay;
-    let through = o.click_through || (o.auto_hide && c.overlay_empty.load(Ordering::Relaxed));
-    let _ = w.set_ignore_cursor_events(through);
+    let empty = o.auto_hide && c.overlay_empty.load(Ordering::Relaxed);
+    BALL_ONLY.store(empty && !o.click_through, Ordering::Relaxed);
+    let _ = w.set_ignore_cursor_events(o.click_through || (empty && !ON_BALL.load(Ordering::Relaxed)));
+}
+
+/// The window lets clicks through everywhere but on the sphere.
+static BALL_ONLY: AtomicBool = AtomicBool::new(false);
+static ON_BALL: AtomicBool = AtomicBool::new(false);
+
+/// A window that lets clicks through hears nothing of the mouse, so whether it is over the sphere has to be looked up.
+pub fn watch_ball(h: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible};
+    let Some(w) = h.get_webview_window("overlay") else { return Ok(()) };
+    let id = w.hwnd()?.0 as isize;
+    let h = h.clone();
+    std::thread::Builder::new().name("sphere".into()).spawn(move || loop {
+        let watch = BALL_ONLY.load(Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(if watch { 40 } else { 250 }));
+        let Some(c) = h.try_state::<Ctx>() else { continue };
+        let (window, mut at, mut r) = (HWND(id as _), POINT::default(), RECT::default());
+        // SAFETY: plain questions to Windows; one about a window that is gone just fails
+        let (known, held) = unsafe { (watch && IsWindowVisible(window).as_bool() && GetCursorPos(&mut at).is_ok() && GetWindowRect(window, &mut r).is_ok(), GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0) };
+        let size = c.overlay_ball.load(Ordering::Relaxed);
+        let on = known && (r.left..r.left + size).contains(&at.x) && (r.top..r.top + size).contains(&at.y);
+        let was = ON_BALL.load(Ordering::Relaxed);
+        // not while a button is held: the sphere may be on its way somewhere, or something else be dragged across it
+        if on != was && !(watch && held) {
+            ON_BALL.store(on, Ordering::Relaxed);
+            overlay_clicks(&h);
+        }
+    })?;
+    Ok(())
 }
 
 pub fn show_main(h: &AppHandle) {

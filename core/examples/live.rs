@@ -17,7 +17,7 @@ fn main() {
     let events = std::env::var("EVENTS").is_ok();
     let e = Engine::start(s, store, move |ev| match ev {
         ev if events => {
-            if matches!(ev, Event::Caption(_) | Event::Drop { .. }) {
+            if matches!(ev, Event::Caption(_) | Event::Drop { .. } | Event::Speaker { .. }) {
                 println!("{}", serde_json::json!({"at": t0.elapsed().as_millis() as u64, "e": ev}));
             }
         }

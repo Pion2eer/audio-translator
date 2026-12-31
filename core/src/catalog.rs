@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 pub const VAD: &str = "silero_vad.onnx";
 pub const LID: &str = "tinylid.bin";
 pub const MT_CORE: &str = "core.ttpack";
+/// Tells voices apart (`voices`).
+pub const VOICE: &str = "voice.onnx";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Language {
@@ -24,6 +26,7 @@ pub struct Language {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelFile {
+    /// The file packed with gzip, or as it is (then both sizes and checksums are the same).
     pub url: String,
     pub size: u64,
     pub sha256: String,
@@ -92,7 +95,7 @@ mod tests {
                 assert!(c.files.contains_key(&f), "{}: {f}", l.code);
             }
         }
-        for f in [VAD, LID, MT_CORE] {
+        for f in [VAD, LID, MT_CORE, VOICE] {
             assert!(c.files.contains_key(f));
         }
     }

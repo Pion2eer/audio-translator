@@ -27,6 +27,8 @@ pub struct Settings {
     pub two_way: bool,
     /// Speech already in the target language goes to the history only, not on the screen.
     pub hide_target: bool,
+    /// A colour for each voice.
+    pub speakers: bool,
     /// "recognize", "translate" or "both": what the subtitles show.
     pub show: String,
     /// Fast: translate while the speaker talks; otherwise after each phrase.
@@ -142,6 +144,7 @@ impl Default for Settings {
             auto_langs: vec![],
             two_way: false,
             hide_target: true,
+            speakers: false,
             show: "both".into(),
             fast: true,
             context_phrases: 2,

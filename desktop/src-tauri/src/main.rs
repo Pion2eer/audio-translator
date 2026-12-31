@@ -5,7 +5,7 @@ mod shell;
 mod speech;
 
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -19,6 +19,8 @@ pub struct Ctx {
     pub state: Mutex<String>,
     /// The overlay shows nothing now, so clicks go through it.
     pub overlay_empty: AtomicBool,
+    /// Except in this square at its upper left, where the sphere is (pixels; 0: no sphere).
+    pub overlay_ball: AtomicI32,
     pub bad_hotkeys: Mutex<Vec<String>>,
     pub update: Mutex<Option<String>>,
 }
@@ -80,6 +82,7 @@ fn call(h: AppHandle, method: String, args: Option<Value>) -> Res {
         }
         "overlay_empty" => {
             c.overlay_empty.store(on("on"), Ordering::Relaxed);
+            c.overlay_ball.store(a["ball"].as_i64().unwrap_or(0) as i32, Ordering::Relaxed);
             shell::overlay_clicks(&h);
         }
         "overlay_edit" => drop(h.emit("core", json!({"type": "edit", "on": on("on")}))),
@@ -173,13 +176,14 @@ fn main() {
             let (a, c) = (app.clone(), capture.clone());
             // when Windows can't leave our voice out of the captured sound, don't listen while it plays
             let voice = speech::Voice::start(move |on| a.set_speaking(on && !c.excludes_self.load(Ordering::Relaxed)));
-            t.manage(Ctx { app: app.clone(), capture, voice, state: Mutex::new("stopped".into()), overlay_empty: AtomicBool::new(true), bad_hotkeys: Mutex::default(), update: Mutex::default() });
+            t.manage(Ctx { app: app.clone(), capture, voice, state: Mutex::new("stopped".into()), overlay_empty: AtomicBool::new(true), overlay_ball: AtomicI32::new(0), bad_hotkeys: Mutex::default(), update: Mutex::default() });
             shell::create(&h, hidden, data.as_ref().map(|d| d.join("web")))?;
             let s = app.settings();
             shell::apply(&h, &s);
             if s.listen_on_start {
                 app.start();
             }
+            shell::watch_ball(&h)?;
             let h3 = h.clone();
             std::thread::Builder::new().name("background".into()).spawn(move || background(&h3))?;
             Ok(())

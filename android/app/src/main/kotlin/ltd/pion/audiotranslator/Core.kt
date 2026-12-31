@@ -112,7 +112,7 @@ object Core {
             "snapshot" -> return snapshot()
             "start" -> main.post { StartActivity.launch(app) }
             "stop" -> main.post { ListenService.stop() }
-            "overlay_empty" -> main.post { overlay.setEmpty(a.optBoolean("on")) }
+            "overlay_empty" -> main.post { overlay.setEmpty(a.optBoolean("on"), a.optInt("ball")) }
             "overlay_edit" -> main.post { edit(a.optBoolean("on")) }
             "overlay_center" -> main.post { overlay.reset() }
             "allow_overlay" -> main.post { app.startActivity(overlaySettings()) }

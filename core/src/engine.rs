@@ -1,10 +1,11 @@
 //! The live pipeline: sound in, captions out. One thread listens and recognizes, another translates, so a slow
 //! translation never holds up recognition.
 
-use crate::catalog::{self, LID, VAD};
+use crate::catalog::{self, LID, VAD, VOICE};
 use crate::models::Store;
 use crate::settings::{Settings, AUTO};
 use crate::translate::{Mt, Request};
+use crate::voices::{self, Net, Voices};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -27,6 +28,8 @@ const TURN_SURE: usize = SR * 2;
 /// Speech between checks that the language is still the same.
 const LID_AGAIN: usize = SR * 4;
 const MAX_BACKLOG: usize = SR * 12;
+/// Sound kept to hear whose voice a phrase was.
+const TAPE: usize = SR * 30;
 /// A pause after which earlier phrases no longer help with the next one.
 const CONTEXT_GAP: Duration = Duration::from_secs(30);
 
@@ -38,6 +41,8 @@ pub enum Event {
     Caption(Caption),
     /// The caption turned out to be nothing (a cough, or speech in another language).
     Drop { id: u64 },
+    /// Whose voice said the phrase: 0 is the first one heard. Comes after its text; not at all when it is unclear.
+    Speaker { id: u64, voice: usize },
     Language { code: String, sure: f32 },
     /// Speech in a language whose models aren't installed.
     Need { lang: String, files: Vec<String> },
@@ -157,13 +162,15 @@ impl Engine {
             failed: AtomicBool::new(false),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).stack_size(8 << 20).spawn(f).expect("thread");
-        let (a, b) = (sh.clone(), sh.clone());
+        let (a, b, c) = (sh.clone(), sh.clone(), sh.clone());
+        let (say, said) = std::sync::mpsc::channel();
         let threads = vec![
             spawn("speech", Box::new(move || {
-                let mut l = Listener::new(a.clone(), rx);
+                let mut l = Listener::new(a.clone(), rx, say);
                 guard(&a, "speech", || l.run());
             })),
             spawn("translate", Box::new(move || guard(&b, "translate", || translate_loop(&b)))),
+            spawn("voices", Box::new(move || guard(&c, "voices", || voice_loop(&c, said)))),
         ];
         Engine { tx, sh, threads }
     }
@@ -267,11 +274,14 @@ struct Listener {
     heard_at: Instant,
     state: State,
     needed: Option<(String, Instant)>,
+    /// The last sound, up to `clock`.
+    tape: VecDeque<f32>,
+    phrases: Sender<Said>,
 }
 
 impl Listener {
-    fn new(sh: Arc<Shared>, rx: Receiver<Msg>) -> Listener {
-        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, other_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), state: State::Stopped, needed: None }
+    fn new(sh: Arc<Shared>, rx: Receiver<Msg>, phrases: Sender<Said>) -> Listener {
+        Listener { sh, rx, vad: None, vad_rest: vec![], vad_on: false, quiet: 0, lid: None, asr: vec![], last_lang: None, other_lang: None, next_id: 1, clock: 0, heard_at: Instant::now(), state: State::Stopped, needed: None, tape: VecDeque::new(), phrases }
     }
 
     fn emit(&self, e: Event) {
@@ -306,6 +316,7 @@ impl Listener {
             log::warn!("too slow: {} ms of sound skipped", skipped * 1000 / SR as u64);
             self.emit(Event::Skipped { ms: skipped * 1000 / SR as u64 });
             self.clock += skipped;
+            self.tape.clear();
         }
         {
             let m = lock(&self.sh.muted);
@@ -314,8 +325,25 @@ impl Listener {
             }
         }
         self.clock += pcm.len() as u64;
+        if self.cfg().speakers {
+            self.tape.extend(&pcm);
+            let extra = self.tape.len().saturating_sub(TAPE);
+            self.tape.drain(..extra);
+        } else if !self.tape.is_empty() {
+            self.tape = VecDeque::new();
+        }
         let voiced = self.gate(&pcm);
         Ok(Heard { pcm, voiced })
+    }
+
+    /// Sends the sound of a finished phrase to find out whose voice it is.
+    fn ask_whose(&self, c: &Caption) {
+        let begin = self.clock - self.tape.len() as u64;
+        let at = |ms: u64| (ms * SR as u64 / 1000).clamp(begin, self.clock) as usize - begin as usize;
+        let (a, b) = (at(c.start), at(c.end));
+        if !c.hidden && b >= a + voices::MIN {
+            let _ = self.phrases.send(Said { id: c.id, pcm: self.tape.range(a..b).copied().collect() });
+        }
     }
 
     /// Samples of speech in `pcm`; also keeps count of the silence after it.
@@ -832,6 +860,7 @@ impl Phrases {
         self.cur.delay = late;
         self.cur.done = !translate;
         (l.sh.sink)(Event::Caption(self.cur.clone()));
+        l.ask_whose(&self.cur);
         if translate {
             let mut j = lock(&l.sh.jobs);
             if j.partial.as_ref().is_some_and(|p| p.c.id <= self.cur.id) {
@@ -874,6 +903,47 @@ fn ends_sentence(w: &str, last: bool) -> bool {
         Some('.') => last || w.chars().count() > 4 || w.chars().next().is_some_and(char::is_lowercase),
         Some(c) => matches!(c, '!' | '?' | '。' | '！' | '？' | '؟' | '۔' | '।' | '॥' | '։' | '။' | '។' | '።' | '؛'),
         None => false,
+    }
+}
+
+// ---- whose voice ----------------------------------------------------------------------------------------------
+
+struct Said {
+    id: u64,
+    pcm: Vec<f32>,
+}
+
+/// Apart from the rest, so that text never waits for it.
+fn voice_loop(sh: &Shared, phrases: Receiver<Said>) {
+    let (mut net, mut voices, mut broken) = (None, Voices::default(), false);
+    loop {
+        let p = match phrases.recv_timeout(Duration::from_secs(60)) {
+            Ok(p) => p,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                net = None; // read again in a moment when needed
+                continue;
+            }
+        };
+        if broken || !sh.store.has(VOICE) {
+            continue;
+        }
+        let t = Instant::now();
+        if net.is_none() {
+            match std::fs::read(sh.store.path(VOICE)).map_err(|e| e.to_string()).and_then(|b| Net::new(&b)) {
+                Ok(n) => net = Some(n),
+                Err(e) => {
+                    broken = true;
+                    log::error!("{VOICE}: {e}");
+                    continue;
+                }
+            }
+        }
+        let who = net.as_ref().and_then(|n| n.voice(voices::middle(&p.pcm))).and_then(|v| voices.whose(&v, p.pcm.len()));
+        log::debug!("phrase {}: voice {who:?} by {} ms of sound, in {} ms", p.id, p.pcm.len() * 1000 / SR, t.elapsed().as_millis());
+        if let Some(voice) = who {
+            (sh.sink)(Event::Speaker { id: p.id, voice });
+        }
     }
 }
 
